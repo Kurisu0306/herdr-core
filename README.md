@@ -156,6 +156,17 @@ A program that does not report status has none.
 
 Use `hc get review` for a snapshot or `hc events` to follow changes.
 
+## A terminal UI
+
+This fork also builds `hc-tui`, a terminal client in the form of the Herdr v1 UI: a sidebar of
+spaces and agents, tabs, split panes and the same keys. It adds grouped and foldable agents, space
+chips, state ages and a tree sidebar. See [the terminal UI](docs/tui/fork.md).
+
+```sh
+cargo build --release -p herdr-core -p hc-tui
+target/release/hc-tui
+```
+
 ## Build your own client
 
 `hc schema` prints the request/response API as OpenRPC with JSON Schema.

@@ -16,3 +16,9 @@ It also builds and links libghostty-vt from the Ghostty project
 submodule. Ghostty is licensed under the MIT License (Mitchell
 Hashimoto and contributors); its license text ships inside the
 submodule (vendor/ghostty/LICENSE).
+
+This copy was imported from https://github.com/followcat/hc-tui at commit
+9aa5920 (v0.1.27) and changed afterwards: it links the libghostty-vt built by
+crates/ghostty-vt, and it carries the sidebar changes of the
+https://github.com/Kurisu0306/herdr fork of herdr (Apache License, Version
+2.0). docs/tui/fork.md lists the changes.
