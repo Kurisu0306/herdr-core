@@ -1,0 +1,111 @@
+//! Initial attach state and verified program identity.
+use super::*;
+
+impl Pane {
+    /// The attach landed: the writer spawns and buffered input stays
+    /// parked — the retained screen still shows until the first DATA
+    /// builds a fresh VT at the reply's authoritative grid (input
+    /// encodes under that fresh VT, not the old modes). A
+    /// *user-initiated* attach (`resumed: false`) claims the allocated
+    /// size when the core grid disagrees; a resumed attach never
+    /// synthesizes ownership activity — a differing grid is marked.
+    pub(super) fn on_opened(&mut self, attach: Arc<Attach>) {
+        let State::Opening {
+            generation,
+            spec,
+            task,
+            out,
+            out_rx,
+            resumed,
+            requested_grid,
+            ..
+        } = std::mem::replace(&mut self.state, State::Idle)
+        else {
+            return;
+        };
+        let term = attach.terminal();
+        let incarnation = (term.created_ms, term.pid);
+        // The cached screen must belong to the terminal this reply
+        // describes. A restarted terminal has the same address and a new
+        // incarnation: its predecessor's scrollback is not its own, so
+        // the promised warmth is withdrawn and the attach reopens cold
+        // with history.
+        let warm_mismatch = self
+            .warm_expect
+            .take()
+            .is_some_and(|warm| warm.incarnation != incarnation);
+        if warm_mismatch {
+            self.wire_lost();
+            self.vt = None;
+            self.render_cache = None;
+            self.initial = None;
+            drop(attach);
+            self.spawn(spec, false, 0);
+            return;
+        }
+        if resumed && self.incarnation.is_some_and(|old| old != incarnation) {
+            self.discard_pending_incarnation();
+        }
+        self.incarnation = Some(incarnation);
+        let core_grid = (term.cols.max(1), term.rows.max(1));
+        self.vt_grid = core_grid;
+        let negotiated = attach.resize_notifications();
+        let desired_facts = if spec.role != Role::Observe {
+            self.host.display()
+        } else {
+            None
+        };
+        let writer = tokio::spawn(writer_task(
+            attach.clone(),
+            out_rx,
+            self.ev.clone(),
+            generation,
+        ));
+        let silent = spec.role != Role::Active;
+        self.state = State::Live(Box::new(Live {
+            held: held::Held::default(),
+            spec,
+            attach,
+            out,
+            reader: task,
+            writer,
+            core_grid,
+            negotiated,
+            paint_gate: paint_gate::PaintGate::new(),
+            paint_fallback: None,
+            paint_started: false,
+            repaint: None,
+            // A reply can report another viewer's current grid. If our
+            // allocation changed while opening, that does not update the
+            // size registered by this attach's original request.
+            sent_size: (requested_grid != self.allocated).then_some(requested_grid),
+            desired_size: None,
+            desired_focus: if silent {
+                None
+            } else if resumed {
+                self.outer_focus
+                    .filter(|focused| !*focused || self.focus_changed_disconnected)
+            } else {
+                Some(self.outer_focus.unwrap_or(true))
+            },
+            desired_facts,
+            sent_facts: None,
+            pending_reply: VecDeque::new(),
+            vt_broken: None,
+        }));
+        // Only a user-initiated attach claims our allocation when the
+        // grid differs — a real change of ownership, not synthetic
+        // activity on a resumed wire.
+        if (!resumed || self.allocation_changed_disconnected)
+            && let State::Live(live) = &mut self.state
+            && live.spec.role != Role::Observe
+            && (live.core_grid != self.allocated || requested_grid != self.allocated)
+        {
+            live.desired_size = Some(self.allocated);
+        }
+        self.stage_initial_controls();
+        self.focus_changed_disconnected = false;
+        self.allocation_changed_disconnected = false;
+        self.flush_pending();
+    }
+}

@@ -1,0 +1,241 @@
+# Keys
+
+hc-tui uses Herdr's key model: press a prefix, then an action key. The default prefix is `Ctrl+B`. If you have a Herdr
+config (`~/.config/herdr/config.toml`), hc-tui uses its prefix and bindings.
+
+Press `Ctrl+B ?` for the full list, which you can search. It always matches your config.
+
+![The key bindings overlay](images/keybinds.png)
+
+The defaults you'll use most:
+
+| Keys | Action |
+|---|---|
+| `Ctrl+B q` | Detach (`hc` keeps running) |
+| `Ctrl+B w` | Navigate workspaces |
+| `Ctrl+B b` | Show or hide the sidebar |
+| `Ctrl+B ?` | Search the key bindings |
+| `Ctrl+B s` | Settings |
+| `Ctrl+B c` | New tab |
+| `Ctrl+B v`, `Ctrl+B -` | Split right, split down |
+| `Ctrl+B h/j/k/l` | Move focus |
+| `Ctrl+B z` | Zoom the pane |
+| `Ctrl+B r` | Resize mode |
+| `Ctrl+B x` | Close the pane |
+| `Ctrl+G` | Lock the keyboard, so every key goes to the program. Press again to unlock. |
+
+`Ctrl+B Ctrl+B` sends a literal `Ctrl+B` to the program. Custom commands bound in your Herdr config work here too.
+
+Settings changed with `Ctrl+B s` (theme, status indicators, sound, toast delivery) are saved to your Herdr config.
+Nothing else in that file changes. [Runtime](runtime.md) covers the prefix, lock and navigation in more detail.
+
+## Scrolling a pane
+
+`PageUp` and `PageDown` page the focused pane's scrollback by one pane height when the program does
+not use them itself: a shell or a line editor on the normal screen, like a prompt that takes pasted
+text. A program on the alternate screen, one reporting the mouse, or a pager in application cursor
+mode gets the keys instead, so `less`, `vim` and similar apps keep their own paging. Modified page
+keys such as `Ctrl+PageUp` always reach the program, and any key the program does get jumps the view
+back to the bottom. The mouse wheel scrolls the pane the same way.
+
+Inside a persistent floating terminal (`type = "popup"`, `persistent = true`), the same rule pages the
+float's own scrollback, the mouse wheel scrolls it when the program does not report mouse input, and the
+pane behind it never moves. A mouse-reporting program still receives the wheel, like a pane.
+
+## Copy mode
+
+`Ctrl+B [` enters copy mode on the focused pane. The program gets none of these keys; the copy cursor
+walks the visible screen and the scrollback above it, and `y` copies the selection through OSC 52.
+
+| Keys | Action |
+|---|---|
+| `h` `j` `k` `l` or arrows | Move the copy cursor |
+| `w` `b` `e` | Next word start, previous word start, word end |
+| `W` `B` `E` | Same, on whitespace-delimited big words |
+| `{` `}` | Previous or next paragraph (blank line) |
+| `0` `Home` | Line start |
+| `^` `$` `End` | First non-blank cell, line end |
+| `g` `G` | Top of history, bottom of the screen |
+| `Ctrl+U` `Ctrl+D` | Half page up, half page down |
+| `PageUp` `PageDown` | Full page up, full page down |
+| `/`, `?` | Search forward or backward; `Enter` runs it, `Esc` cancels |
+| `n` `N` | Repeat the search forward or backward |
+| `v` or `Space` | Start a selection; `V` selects whole lines |
+| `y` or `Enter` | Copy the selection and leave copy mode |
+| `Esc` | Clear the selection or search; press again to leave |
+| `q` | Leave copy mode |
+
+Rebind the entry key with `keys.copy_mode` in your Herdr config, for example `copy_mode = "prefix+escape"`.
+
+The prefix still arms inside copy mode (unless a search prompt is open): press it, then a normal
+binding key, or `Esc` to cancel the armed prefix. Because the prefix key is claimed first, the
+copy-mode `Ctrl+B`/`Ctrl+F` page keys only fire when you have bound a different prefix.
+
+Entering copy mode drops any mouse selection in progress.
+
+Inside a popup terminal there is no copy mode: drag with the mouse to select over the popup's visible
+frame and the selection copies on release, through the same OSC 52 path as pane selection.
+
+## Alt shortcuts
+
+None of these are bound by default. Add the ones you want to `~/.config/herdr/config.toml`, then press `Ctrl+B Shift+R`
+to reload it.
+
+### Update
+
+`prefix+u` opens the update card when a newer hc-tui is known, or the release notes of the running version right after
+an upgrade. Rebind it with `keys.update` in your Herdr config, for example `update = "prefix+x"`; a binding you set wins
+over the default.
+
+### Switch tabs and agents
+
+```toml
+[keys]
+previous_tab = "alt+left"
+next_tab = "alt+right"
+previous_agent = "alt+up"
+next_agent = "alt+down"
+```
+
+| Keys | Action |
+|---|---|
+| `Alt+Left`, `Alt+Right` | Previous or next tab in the current workspace. Wraps around. |
+| `Alt+Up`, `Alt+Down` | Previous or next entry in the sidebar's agents list. Wraps around. |
+
+![Switching tabs and agents with Alt and the arrow keys](images/alt-arrows.gif)
+
+`Alt+Up` and `Alt+Down` follow the agents list, so one press can land in another pane, tab, workspace or machine.
+Machines that are offline are skipped. Plain shells aren't in the list: a program counts as an agent only while it has
+a status.
+
+### Which terminal was focused
+
+A `[[keys.command]]` popup, pane or shell command, and a persistent float, learns which terminal had focus when you
+pressed the key. hc-tui sets these environment variables:
+
+| Variable | Local terminal `t7` | Terminal `t3` on machine `host-a` |
+| --- | --- | --- |
+| `HC_FOCUSED_TERMINAL` | `t7` | `t3` |
+| `HC_FOCUSED_MACHINE` | empty | `host-a` |
+| `HC_FOCUSED_SPACE` | space name | space name |
+| `HC_FOCUSED_TAB` | tab name | tab name |
+
+The terminal id is the one valid on its own machine, so `hc` calls on that machine accept it as is. `HC_FOCUSED_SPACE`
+and `HC_FOCUSED_TAB` are set only when the terminal has them. With nothing focused none of the four exist. The command's
+own `HC_TERMINAL_ID` and `HC_TERMINAL_SOCKET` are not changed.
+
+How the command runs: a `popup` or `pane` command is run as a shell line by the machine of the focused terminal. A
+remote popup starts in that machine's home directory, a `pane` in the space's folder. A `shell` command is sent to that
+machine as a shell line. The variables are added to it, as `export NAME='value'; ` in front, only when the command
+mentions `HC_FOCUSED_`, and that needs a POSIX shell (sh, bash, zsh) on the target machine; a `shell` command that
+doesn't mention them runs unchanged. A persistent float gets the values from the moment it was first started, not from
+later key presses.
+
+#### `machine = "local"`: run on the connected core's machine
+
+hc-tui only: a `shell` or non-persistent `popup` command runs on the machine of the focused terminal. Set
+`machine = "local"` (default `"focused"`) to run it on the machine running the connected core even when the focused
+pane is on another machine. When using `hc-tui --remote`, this is the SSH/core host, not the computer running the
+hc-tui client. `HC_FOCUSED_TERMINAL` and `HC_FOCUSED_MACHINE` are unchanged, so the command still knows which remote
+terminal was focused. `machine = "local"` on a `pane`, `plugin_action` or persistent popup command is ignored with
+a diagnostic, as is any value other than `"focused"` or `"local"`. Explicit `machine = "focused"` is the default
+and is accepted silently.
+
+### Floating terminal
+
+A `[[keys.command]]` entry binds a key to a command. With `type = "popup"`, the command runs in a floating terminal over
+the current tab. This one opens your shell on `Alt+F`:
+
+```toml
+[[keys.command]]
+key = "alt+f"
+type = "popup"
+command = "exec \"${SHELL:-sh}\""
+description = "open floating terminal"
+width = "80%"
+height = "80%"
+```
+
+![A floating shell opened with Alt+F](images/alt-f.gif)
+
+`width` and `height` take a percentage or a number of cells. While the popup is open, every key goes to it, including
+`Esc`.
+
+A popup that just runs an interactive shell — like the `Alt+F` example above — is a *persistent float* per tab: press the
+key again to hide it, press it once more to bring it back. Leaving the tab hides it too, but the program keeps running
+and coming back shows it again if it was open when you left. It starts in the project directory of the tab it belongs
+to, and it ends only when its program exits or when you close that tab or workspace. Other popup commands stay
+one-shot: they close and end when you leave the tab. Set `persistent = true` on a `[[keys.command]]` entry to give any
+popup command the same per-tab behavior, or `persistent = false` to keep even a shell one-shot. While a float is
+starting, its own chord is held back until the terminal is up.
+
+While a float is shown, it takes every key except the `[[keys.command]]` popup chords: those still run their
+command, so `Alt+F` hides the float instead of typing into it. Everything else reaches the program, including the
+`Alt+arrow` tab and agent shortcuts, `Ctrl+G` and `Esc`; hide the float first to switch tabs or lock the keyboard.
+A locked keyboard sends its keys to the shown float, not to the pane behind it, and the popup chord still hides the
+float. Plain `PageUp` and `PageDown` page the float's scrollback as described under
+[Scrolling a pane](#scrolling-a-pane).
+
+Dragging in a persistent float selects absolute scrollback rows just like a pane: the highlight stays on
+the same text while output or scrolling moves the viewport, dragging beyond the top or bottom edge
+auto-scrolls, and release copies the originally selected text. One-shot popups keep their visible-frame
+selection.
+
+A worker popup (`nest_worker_terminals`, on by default: click a worker's agent row) takes the float's rules for typing: every key
+reaches the worker, `Ctrl+G` and the popup chords such as `Alt+F` included, and plain `PageUp` and `PageDown` page
+its scrollback. It differs from a float in three ways:
+
+- The `previous_tab`/`next_tab`/`previous_agent`/`next_agent` chords still navigate: `next_agent` walks through the
+  workers and on to the next agent, and a tab chord closes the popup with its tab.
+- The prefix is a two-key chord of its own: prefix then `Esc` closes the popup (the worker keeps running), prefix then
+  `Enter` keeps it as a tab, prefix then prefix sends one literal prefix to the worker, and any other key after the
+  prefix is dropped. No prefix binding of hc-tui acts from inside the popup, and a prefix already armed in the pane
+  underneath is dropped when the popup opens.
+- With the keyboard locked, only the exit remains: prefix then `Esc` still closes the popup, and prefix then any other
+  key sends the prefix and that key to the worker. Navigation chords and `Enter` no longer act.
+
+A click outside the popup, or on `×`, closes it. `↗ keep` keeps the worker as a new tab in its parent's space,
+whichever space has focus; an unlabelled folder space is promoted on the way, so the space keeps its folder name
+instead of an id. The title bar reads `from` the parent's name, or its address when the parent has no name.
+
+For a persistent float, `width` and `height` percentages are shares of the whole terminal window, so the
+centered float may cover the sidebar and tab chrome. Explicit cell counts still size the frame exactly.
+One-shot popups continue to resolve percentages against the pane surface.
+
+Both persistent floats and one-shot popups draw a unified modal frame: the background dims, a 1-cell outer gutter and rounded `╭╮╰╯` border lift the popup onto an elevated surface, and a 1-cell drop shadow sits right and below (terminal-default VT cells keep their translucency). Persistent floats add a rich title carrying the binding, owning tab, and program, with the hide chord hinted on the right — the hint drops when the frame is too narrow to show it clear of the title. The border is the theme accent while focused and turns muted while the keyboard is locked (`Ctrl+G`). You can toggle backdrop dimming and shadows in `~/.config/herdr/config.toml` via `[ui] popup_backdrop` (`"dim"` or `"none"`) and `popup_shadow` (`true` or `false`).
+
+```text
+╭ float alt+f — work — zsh          alt+f hide · esc sends to program ╮
+│                                                                   │
+│  ~/project                                                        │
+│  $                                                                │
+│                                                                   │
+╰───────────────────────────────────────────────────────────────────╯
+ ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
+```
+
+## Pasting text and images
+
+`Ctrl+Shift+V` pastes text. That is your terminal's own shortcut, and the program receives it as a bracketed paste,
+unchanged. While a popup is open the paste goes to the popup's program, wrapped only when that program asked for
+bracketed paste, just like a pane.
+
+On a remote endpoint `Ctrl+V` pastes a clipboard image instead. hc-tui reads your local clipboard, uploads the image
+to the program's machine with `terminal.put`, and the program receives the path of the uploaded file. This applies to
+`hc-tui --remote`, to hc-tui running inside an SSH session, and to a focused terminal on another machine
+(`machine/tN`). On a plain local endpoint `Ctrl+V` goes to the program unchanged. Local programs read the clipboard
+themselves, and Vim needs it for block-visual.
+
+The trigger is `keys.remote_image_paste` in `~/.config/herdr/config.toml`, default `"ctrl+v"`. Set it to `""` to
+disable the key. Two other gestures do the same thing wherever it applies: dropping an image file on the window, and
+an empty bracketed paste. An empty paste is what a terminal sends for `Ctrl+Shift+V` when the clipboard holds only an
+image. PNG, JPEG, GIF, WebP and BMP are recognized, up to the 8 MB `terminal.put` limit. On Linux the read needs
+`wl-paste` under Wayland or `xclip` under X11.
+
+A copied image file works too. A file manager puts `x-special/gnome-copied-files` or `text/uri-list` on the
+clipboard, and some tools put one absolute image path in `text/plain`. hc-tui resolves the local file and uploads its
+bytes, the same way as a drop.
+
+A paste that cannot work never fails silently. When the clipboard holds no image and no readable image file, `Ctrl+V`
+still reaches the program, and a notice says so. When nothing can read the clipboard at all (no display, no tool, or a
+clipboard owner that stopped answering), the notice says why.
