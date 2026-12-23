@@ -156,6 +156,8 @@ fn a_stuck_row_says_why() {
     };
     let asks = json!({"state": "blocked", "kind": "permission", "msg": "Apply?"});
     assert_eq!(note(asks.clone(), json!({})), "Apply?");
+    let t = json!({"address": "t1", "name": "ship", "state": "live", "status": asks, "labels": {"where": "web"}});
+    assert_eq!(items(&[t], false)[0].short, "ship", "a narrow screen has room for why, not for where");
     assert_eq!(note(json!({"state": "blocked", "kind": "question"}), json!({})), "question");
     assert_eq!(note(json!({"state": "error", "msg": "boom"}), json!({})), "boom");
     assert_eq!(note(Value::Null, json!({"startup": asks})), "Apply?", "a dialog before the main report");

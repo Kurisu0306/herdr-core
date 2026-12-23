@@ -846,9 +846,21 @@ fn an_open_picker_follows_what_happens_and_keeps_the_cursor_on_its_row() {
     v.shows("i-am-calm");
 }
 
+#[test]
+fn the_picker_shades_its_cursor_row_after_the_terminals_background() {
+    let s = Session::new();
+    run(&s, &["--name", "alpha", "sleep", "100"]);
+    let bin = s.bin.display().to_string();
+    let picker = run(&s, &["env", "COLORTERM=truecolor", "sh", "-c", &format!("read x; exec {bin} get")]);
+    let mut v = Viewer::attach(&s, &picker, 80, 24, json!({"display": {"bg": "#eff1f5"}}));
+    v.typed(b"\r");
+    v.until("a shade of it", |v| String::from_utf8_lossy(&v.raw).contains("\x1b[48;2;222;224;228m"));
+    assert!(v.text().contains("type to search"), "the terminal's answer is not typing:\n{}", v.text());
+}
+
 /// The picker's row under the cursor.
 fn cursor_row(v: &Viewer) -> String {
-    v.text().lines().skip(3).find(|l| l.contains('\u{203a}')).unwrap_or_default().into()
+    v.text().lines().find(|l| l.starts_with('\u{258c}')).unwrap_or_default().into()
 }
 
 #[test]

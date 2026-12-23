@@ -109,7 +109,7 @@ fn shown(payload: &[u8]) -> std::borrow::Cow<'_, [u8]> {
 }
 
 /// Pulls replies to `ASK_DISPLAY` out of input. Returns the rest and whether DA1 arrived.
-fn take_replies(input: &[u8], facts: &mut Display) -> (Vec<u8>, bool) {
+pub fn take_replies(input: &[u8], facts: &mut Display) -> (Vec<u8>, bool) {
     let mut rest = Vec::with_capacity(input.len());
     let mut done = false;
     let mut i = 0;

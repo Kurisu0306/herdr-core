@@ -678,7 +678,7 @@ fn the_picker_starts_a_shell_on_another_machine() {
     std::fs::write(rohan.root.join(".zshrc"), "").unwrap(); // a login zsh there skips its first-run setup
     let outer = run(&s, &[&s.bin.display().to_string()]);
     let mut v = Viewer::attach(&s, &outer, 100, 30, json!({}));
-    v.shows("new on rohan");
+    v.shows("a shell on rohan");
     v.typed(b"on rohan\r");
     wait_until("a shell there", || addresses(&s.json(&["ls"])).contains(&"rohan/t1".to_string()));
     v.typed(b"echo hi-from-$HC_TERMINAL_ID\r");

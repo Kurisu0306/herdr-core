@@ -51,7 +51,7 @@ pub(super) fn bare(paths: &Paths, json: bool) -> Result<Option<Out>, RpcError> {
         mark: "\x1b[36m+\x1b[39m".into(),
         head: "new".into(),
         rest: "\x1b[2ma shell here\x1b[22m".into(),
-        short: "a shell here".into(),
+        short: "\x1b[2ma shell here\x1b[22m".into(),
         search: vec!["new".into(), "a shell here".into()],
         fresh: true,
         ..Default::default()
@@ -66,10 +66,10 @@ pub(super) fn bare(paths: &Paths, json: bool) -> Result<Option<Out>, RpcError> {
     choices.extend(connected.filter_map(|m| m["name"].as_str()).map(|name| picker::Item {
         value: format!("+{name}"),
         mark: "\x1b[36m+\x1b[39m".into(),
-        head: format!("new on {name}"),
-        rest: "\x1b[2ma shell there, in its home\x1b[22m".into(),
-        short: format!("a shell on {name}"),
-        search: vec![format!("new on {name}"), "a shell there, in its home".into()],
+        head: "new".into(),
+        rest: format!("\x1b[2ma shell on {name}\x1b[22m"),
+        short: format!("\x1b[2ma shell on {name}\x1b[22m"),
+        search: vec!["new".into(), format!("a shell on {name}")],
         fresh: true,
         ..Default::default()
     }));

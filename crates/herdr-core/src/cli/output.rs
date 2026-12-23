@@ -127,7 +127,6 @@ pub(super) fn items(terminals: &[Value], header: bool) -> Vec<picker::Item> {
             w => w,
         })
         .collect();
-    // Template and folder are context: dimmed.
     let line = |row: &[String], dim: [bool; 4], last: &str| {
         let mut rest = String::new();
         for (c, cell) in row.iter().enumerate().filter(|(c, _)| widths[*c] > 0) {
@@ -150,21 +149,28 @@ pub(super) fn items(terminals: &[Value], header: bool) -> Vec<picker::Item> {
         // Under a minute it just happened: no seconds ticking all over the list.
         let since = t["status_ms"].as_u64().filter(|_| t["state"] == "live" && dot == '\u{25cf}');
         let since = since.map(|ms| now.saturating_sub(ms)).filter(|ms| *ms >= 60_000);
-        let place = place(t).unwrap_or_else(|| format!("{} \u{b7} {}", row[1], row[3]));
-        let short =
-            [row[0].as_str(), &place].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" \u{b7} ");
-        let address = t["address"].as_str().unwrap_or("?");
         let stuck = matches!(word.as_str(), "blocked" | "error");
+        let note = why(t).filter(|_| stuck).unwrap_or_default();
+        // Short of room, why it is stuck matters more than where.
+        let (name, place) = match place(t) {
+            _ if !note.is_empty() => ([&row[0], &row[1]].into_iter().find(|s| !s.is_empty()), None),
+            Some(place) => (Some(&row[0]), Some(place)),
+            None => (Some(&row[0]), Some(format!("{} \u{b7} {}", row[1], row[3]))),
+        };
+        let short = name.into_iter().chain(&place).filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>();
+        let short = short.join(" \u{b7} ");
+        let address = t["address"].as_str().unwrap_or("?");
         picker::Item {
             value: t["address"].as_str().unwrap_or_default().into(),
             mark: paint(color, dot),
-            head: address.into(),
-            rest: line(&row, [false, false, true, false], &paint(color, &word)),
+            head: paint("2", address),
+            // What it is called and where stand out, the rest is context.
+            rest: line(&row, [false, !row[0].is_empty(), true, false], &paint(color, &word)),
             short,
             tail: paint(color, &word),
             since: since.map(ago).unwrap_or_default(),
             parent: t["parent"].as_str().map(Into::into),
-            note: why(t).filter(|_| stuck).unwrap_or_default().into(),
+            note: note.into(),
             needs_you: stuck,
             search: [address.into()].into_iter().chain(row).chain([word]).collect(),
             fresh: false,

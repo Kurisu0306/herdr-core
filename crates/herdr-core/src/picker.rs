@@ -3,11 +3,14 @@
 
 use std::collections::HashSet;
 
-use crate::attach::{RawMode, out, read_stdin, window_size};
+use crate::attach::{RawMode, out, read_stdin, take_replies, window_size};
 
 /// A parent with many children shows the first of them, any that need you, and
 /// a "N more" row for the rest until opened or searched.
 const FOLD_KEEP: usize = 2;
+
+/// Columns the rows leave free: the cursor and a space, and as much at the right.
+const MARGINS: usize = 4;
 
 #[derive(Clone, Default)]
 pub struct Item {
@@ -120,14 +123,18 @@ fn draw(items: &[Item], rows: &[(Row, String)], query: &str, cols: usize) -> Vec
     };
     // The mark, the head and the gaps after them are on every row.
     let room = cols.saturating_sub(head_width + 4);
-    let widths = rows.iter().filter_map(|(row, _)| item(row)).map(|i| width(&i.rest) + width(&since(i)));
-    let widest = widths.max().unwrap_or(0);
+    let widest = |text: fn(&Item) -> &str| {
+        let widths = rows.iter().filter_map(|(row, _)| item(row)).map(|i| width(text(i)) + width(&since(i)));
+        widths.max().unwrap_or(0)
+    };
+    let (rests, tails) = (widest(|i| &i.rest), widest(|i| &i.tail));
     let line = |(row, prefix): &(Row, String)| {
         let item = match row {
             Row::Item(i) => &items[*i],
-            Row::More { hidden, .. } => return format!("  {prefix}\x1b[2m{hidden} more\x1b[22m"),
+            Row::More { hidden, .. } => return format!("  \x1b[2m{prefix}{hidden} more\x1b[22m"),
         };
-        let (head, since) = (format!("{prefix}{}", item.head), since(item));
+        let guide = if prefix.is_empty() { String::new() } else { format!("\x1b[2m{prefix}\x1b[22m") };
+        let (head, since) = (guide + &item.head, since(item));
         let found = matches(&item.search.join(" "), query);
         let mark = |parts| if found { highlight(parts, query) } else { parts };
         let pad = |cells: usize| " ".repeat(cells);
@@ -137,13 +144,13 @@ fn draw(items: &[Item], rows: &[(Row, String)], query: &str, cols: usize) -> Vec
             _ => String::new(),
         };
         let gap = pad(head_width - width(&head));
-        let body = if widest <= room {
-            let note = note("  ", room - widest);
-            let gap2 = pad(if note.is_empty() { 0 } else { widest - width(&item.rest) - width(&since) });
+        let body = if rests <= room {
+            let note = note("  ", room - rests);
+            let gap2 = pad(if note.is_empty() { 0 } else { rests - width(&item.rest) - width(&since) });
             let [head, rest, _] = mark([head, item.rest.clone(), String::new()]);
             format!("{head}{gap}  {rest}{since}{gap2}{note}")
         } else {
-            let room = room.saturating_sub(width(&item.tail) + width(&since) + 2);
+            let room = room.saturating_sub(tails + 2);
             let short = fit(&item.short, room);
             let note = note(" \u{b7} ", room.saturating_sub(width(&short)));
             let gap2 = pad(room.saturating_sub(width(&short) + width(&note)));
@@ -179,19 +186,25 @@ fn highlight(parts: [String; 3], query: &str) -> [String; 3] {
     };
     let mut at = 0;
     parts.map(|part| {
-        let (mut out, mut code, mut color) = (String::new(), String::new(), "\x1b[39m".to_string());
+        let (mut out, mut code) = (String::new(), String::new());
+        // What a marked letter leaves for a moment.
+        let (mut color, mut dim) = ("\x1b[39m".to_string(), "");
         for (shown, c) in shown_chars(&part) {
             if !shown {
                 code.push(c);
                 out.push(c);
                 if c == 'm' {
-                    let done = std::mem::take(&mut code);
-                    color = if done.starts_with("\x1b[3") { done } else { color };
+                    match code.as_str() {
+                        "\x1b[2m" => dim = "\x1b[2m",
+                        "\x1b[22m" => dim = "",
+                        _ => color = code.clone(),
+                    }
+                    code.clear();
                 }
                 continue;
             }
             match hits.contains(&at) && c != ' ' {
-                true => out.push_str(&format!("\x1b[4m\x1b[36m{c}\x1b[24m{color}")),
+                true => out.push_str(&format!("\x1b[22m\x1b[4m\x1b[36m{c}\x1b[24m{color}{dim}")),
                 false => out.push(c),
             }
             at += 1;
@@ -370,62 +383,81 @@ fn next_input(carry: &mut Vec<u8>) -> Option<Vec<u8>> {
     Some(input)
 }
 
+/// How many lines are not rows. A tall screen has room to breathe.
+fn frame(rows: usize) -> usize {
+    if rows < 16 { 4 } else { 7 }
+}
+
+/// The background of the row under the cursor: a shade of the terminal's own,
+/// so it suits any theme.
+fn tint(background: &str, truecolor: bool) -> Option<String> {
+    let channel = |at: usize| u32::from_str_radix(background.get(at..at + 2)?, 16).ok();
+    let rgb = [channel(1)?, channel(3)?, channel(5)?];
+    let dark = rgb[0] * 3 + rgb[1] * 6 + rgb[2] < 1280;
+    if !truecolor {
+        return Some(if dark { "48;5;237" } else { "48;5;254" }.into());
+    }
+    let [r, g, b] = rgb.map(|c| if dark { c + (255 - c) / 10 } else { c - c / 14 });
+    Some(format!("48;2;{r};{g};{b}"))
+}
+
 /// The whole screen: title, prompt with the order and match count, a rule,
-/// the rows scrolled so `selected` shows, and key hints on the last line. How
-/// many rows are out of view stands on the lines around them.
+/// the rows scrolled so the `selected` one shows, and key hints on the last
+/// line. How many rows are out of view stands on the lines around them.
 fn screen(
     (cols, rows): (u16, u16),
     title: &str,
     query: &str,
     tally: &str,
     lines: &[String],
-    selected: usize,
-    top: usize,
+    (selected, top): (usize, usize),
+    tint: &str,
 ) -> String {
     let (cols, rows) = (cols as usize, rows as usize);
+    let (inner, height) = (cols.saturating_sub(MARGINS), rows.saturating_sub(frame(rows)));
+    let between = |left: &str, right: &str| " ".repeat(inner.saturating_sub(width(left) + width(right)));
+    let more = |arrow: char, n: usize| if n == 0 { String::new() } else { format!("{arrow} {n} more") };
+
     // A long query scrolls: its end, where typing happens, stays in view.
     let mut query = query;
-    while width(query) + 4 > cols && !query.is_empty() {
+    while width(query) + 3 > inner && !query.is_empty() {
         query = &query[query.chars().next().map_or(0, char::len_utf8)..];
     }
-    let tally = if width(query) + tally.len() + 6 > cols { "" } else { tally };
-    let gap = cols.saturating_sub(width(query) + tally.len() + 6);
-    // Drawn in one go (2026), so a list that changes doesn't flicker.
-    let mut s = format!("\x1b[?2026h\x1b[H\x1b[2J \x1b[1m{}\x1b[22m\r\n", clip(title, cols.saturating_sub(1)));
-    s.push_str(&format!(" \x1b[36m\u{203a}\x1b[39m {query}\u{258f}{}\x1b[2m{tally}\x1b[22m\r\n", " ".repeat(gap)));
-    let below = lines.len().saturating_sub(top + rows.saturating_sub(4));
-    let more = |arrow: char, n: usize| if n == 0 { String::new() } else { format!(" {arrow} {n} more ") };
+    let hint = if query.is_empty() { "type to search" } else { "" };
+    let prompt = format!("\x1b[36m\u{203a}\x1b[39m {query}\x1b[36m\u{258f}\x1b[39m\x1b[2m{hint}\x1b[22m");
+    let tally = if width(&prompt) + width(tally) + 2 > inner { "" } else { tally };
     let above = more('\u{2191}', top);
-    let rule = "\u{2500}".repeat(cols.saturating_sub(width(&above) + 1));
-    s.push_str(&format!("\x1b[2m{rule}{above}\u{2500}\x1b[22m\r\n"));
-    for (i, line) in lines.iter().enumerate().skip(top).take(rows.saturating_sub(4)) {
-        let line = clip(line, cols.saturating_sub(2));
-        if i == selected {
-            let pad = cols.saturating_sub(width(&line) + 2);
-            // The bar is dark on every theme, so its colors are light on every theme.
-            let colors = [("39", "252"), ("31", "210"), ("32", "114"), ("33", "221"), ("36", "117")];
-            let bar = format!("\x1b[36m\u{203a}\x1b[39m {line}{}", " ".repeat(pad));
-            let bar = colors.iter().fold(bar, |bar, (theme, fixed)| {
-                bar.replace(&format!("\x1b[{theme}m"), &format!("\x1b[38;5;{fixed}m"))
-            });
-            s.push_str(&format!("\x1b[48;5;237;38;5;252m{bar}\x1b[0m\r\n"));
+    let above = if above.is_empty() { above } else { format!(" {above}") };
+    let rule = "\u{2500}".repeat(inner.saturating_sub(width(&above)));
+
+    let title = format!("  \x1b[1m{}\x1b[22m", clip(title, inner));
+    let prompt = format!("  {}{}\x1b[2m{tally}\x1b[22m", clip(&prompt, inner), between(&prompt, tally));
+    let rule = format!("  \x1b[2m{rule}{above}\x1b[22m");
+    let mut page =
+        if frame(rows) > 4 { vec!["".into(), title, "".into(), prompt, rule] } else { vec![title, prompt, rule] };
+    for (i, line) in lines.iter().enumerate().skip(top).take(height) {
+        let line = clip(line, inner);
+        page.push(if i == selected {
+            let rest = " ".repeat(cols.saturating_sub(width(&line) + 2));
+            format!("\x1b[{tint}m\x1b[36m\u{258c}\x1b[39m {line}{rest}\x1b[0m")
         } else {
-            s.push_str(&format!("  {line}\r\n"));
-        }
+            format!("  {line}")
+        });
     }
-    let below = more('\u{2193}', below);
     // Only the hints that fit: a last line that wraps would scroll the title away.
+    let below = more('\u{2193}', lines.len().saturating_sub(top + height));
     let mut hints = String::new();
-    for hint in ["\u{2191}\u{2193} move", "enter choose", "esc quit", "tab sort"] {
-        let next = if hints.is_empty() { format!(" {hint}") } else { format!("{hints}   {hint}") };
-        if width(&next) + width(&below) > cols {
+    for (key, does) in [("\u{2191}\u{2193}", "move"), ("enter", "choose"), ("esc", "quit"), ("tab", "sort")] {
+        let gap = if hints.is_empty() { "" } else { "   " };
+        let next = format!("{hints}{gap}{key} \x1b[2m{does}\x1b[22m");
+        if width(&next) + width(&below) + 2 > inner {
             break;
         }
         hints = next;
     }
-    let gap = " ".repeat(cols.saturating_sub(width(&hints) + width(&below) + 1));
-    s.push_str(&format!("\x1b[{rows};1H\x1b[2m{hints}{gap}{below}\x1b[22m\x1b[?2026l"));
-    s
+    let hints = format!("  {hints}{}\x1b[2m{below}\x1b[22m", between(&hints, &below));
+    // Drawn in one go (2026), so a list that changes doesn't flicker.
+    format!("\x1b[?2026h\x1b[H\x1b[2J{}\x1b[{rows};1H{hints}\x1b[?2026l", page.join("\r\n"))
 }
 
 /// The rows on show: all with `open` folds, or what `query` finds.
@@ -473,7 +505,9 @@ pub fn pick(title: &str, mut orders: Vec<Order>, mut news: impl FnMut() -> Optio
     let mut sort = 0;
     let _raw = RawMode::enter();
     crate::attach::catch_termination();
-    out(b"\x1b[?1049h\x1b[?25l");
+    out(b"\x1b[?1049h\x1b[?25l\x1b]11;?\x1b\\");
+    let truecolor = std::env::var("COLORTERM").is_ok_and(|c| c == "truecolor" || c == "24bit");
+    let mut theme = crate::viewers::Display::default();
     let (mut query, mut selected, mut top, mut carry) = (String::new(), 0usize, 0usize, Vec::new());
     let (mut open, mut drawn) = (HashSet::new(), String::new());
     let chosen = loop {
@@ -488,22 +522,25 @@ pub fn pick(title: &str, mut orders: Vec<Order>, mut news: impl FnMut() -> Optio
             }
         }
         let (name, items) = &orders[sort];
-        let shown = visible(items, &query);
-        let rows = layout(items, &shown, query.is_empty().then_some(&open));
+        let rows = listed(items, &query, &open);
         selected = selected.min(rows.len().saturating_sub(1));
         let size = window_size();
-        let height = (size.1 as usize).saturating_sub(4).max(1);
+        let height = (size.1 as usize).saturating_sub(frame(size.1 as usize)).max(1);
         top = top.min(selected).max((selected + 1).saturating_sub(height));
-        let cols = (size.0 as usize).saturating_sub(2);
+        let cols = (size.0 as usize).saturating_sub(MARGINS);
         let lines = draw(items, &rows, &query, cols);
-        let tally = format!("{name}  {}/{}", shown.len(), items.len());
-        let now = screen(size, title, &query, &tally, &lines, selected, top);
+        let there = items.iter().filter(|i| !i.fresh).count();
+        let found = visible(items, &query).into_iter().filter(|&i| !items[i].fresh).count();
+        let of = if query.is_empty() { String::new() } else { format!("{found} of ") };
+        let tint = theme.bg.as_deref().and_then(|bg| tint(bg, truecolor)).unwrap_or_default();
+        let now = screen(size, title, &query, &format!("{name} \u{b7} {of}{there}"), &lines, (selected, top), &tint);
         if now != drawn {
             out(now.as_bytes());
             drawn = now;
         }
 
         let Some(input) = next_input(&mut carry) else { break None };
+        let (input, _) = take_replies(&input, &mut theme);
         let mut leave = None;
         for key in keys(&input) {
             match key {
@@ -545,6 +582,9 @@ pub fn pick(title: &str, mut orders: Vec<Order>, mut news: impl FnMut() -> Optio
             break result;
         }
     };
+    if theme.bg.is_none() {
+        read_stdin(100); // the terminal's answer, which must not end up as someone's typing
+    }
     out(b"\x1b[?25h\x1b[?1049l");
     chosen
 }

@@ -27,6 +27,20 @@ fn a_narrow_screen_shows_the_short_form_and_keeps_the_status() {
 }
 
 #[test]
+fn a_narrow_screen_lines_up_the_statuses() {
+    let row = |value: &str, tail: &str, since: &str| Item {
+        short: value.into(),
+        tail: tail.into(),
+        since: since.into(),
+        ..item(value, "far too wide for this screen", None)
+    };
+    let items = [row("t1", "working", "12m"), row("t2", "done", "3m"), row("t3", "idle", "")];
+    let rows = draw(&items, &layout(&items, &[0, 1, 2], None), "", 26);
+    let rows: Vec<String> = rows.iter().map(|l| plain(l)).collect();
+    assert_eq!(rows, ["o t1  t1       working 12m", "o t2  t2       done 3m", "o t3  t3       idle"]);
+}
+
+#[test]
 fn every_row_stays_on_its_own_line_whatever_the_width_and_script() {
     let place = "\u{9879}\u{76ee}\u{6587}\u{6863}-\u{6d4b}\u{8bd5}\u{76ee}\u{5f55}";
     let row = |value: &str, name: &str| Item {
@@ -36,11 +50,11 @@ fn every_row_stays_on_its_own_line_whatever_the_width_and_script() {
     };
     let items = [row("t1", "docs"), row("t2", "\u{8d6b}\u{5c14}\u{5fb7}")];
     for (cols, query) in [(80, ""), (46, ""), (40, ""), (24, "a query longer than the screen is wide")] {
-        let lines = draw(&items, &layout(&items, &[0, 1], None), "", cols as usize - 2);
+        let lines = draw(&items, &layout(&items, &[0, 1], None), "", cols as usize - MARGINS);
         let mut t = ghostty_vt::Terminal::new(cols, 8, 0);
-        t.write(screen((cols, 8), "herdr-core", query, "recent  2/2", &lines, 0, 0).as_bytes());
+        t.write(screen((cols, 8), "herdr-core", query, "recent \u{b7} 2", &lines, (0, 0), "48;5;237").as_bytes());
         let rows = t.screen_rows();
-        assert!(rows[0].starts_with(" herdr-core"), "{cols}: the title scrolled away\n{}", rows.join("\n"));
+        assert!(rows[0].starts_with("  herdr-core"), "{cols}: the title scrolled away\n{}", rows.join("\n"));
         assert!(rows[1].contains('\u{258f}'), "{cols}: the cursor\n{}", rows.join("\n"));
         for (at, value) in [(3, "t1"), (4, "t2")] {
             assert!(rows[at].contains(value) && rows[at].contains("working"), "{cols}\n{}", rows.join("\n"));
@@ -50,14 +64,14 @@ fn every_row_stays_on_its_own_line_whatever_the_width_and_script() {
 }
 
 #[test]
-fn the_selected_row_brings_its_own_text_color() {
-    // The terminal's own is dark on a light theme, and so is the bar.
-    let lines = ["\x1b[33mo\x1b[39m t1  docs".to_string()];
-    let s = screen((40, 8), "herdr-core", "", "recent  1/1", &lines, 0, 0);
-    let bar = &s[s.find("\x1b[48;5;237").expect("a selection bar")..];
-    let bar = &bar[..bar.find("\x1b[0m").unwrap()];
-    assert!(bar.starts_with("\x1b[48;5;237;38;5;252m") && !bar.contains("\x1b[39m"), "{bar:?}");
-    assert!(bar.contains("\x1b[38;5;221mo"), "a yellow that reads on it: {bar:?}");
+fn the_row_under_the_cursor_is_a_shade_of_the_terminals_own_background() {
+    assert_eq!(tint("#282c34", true).as_deref(), Some("48;2;61;65;72"), "lighter on a dark theme");
+    assert_eq!(tint("#eff1f5", true).as_deref(), Some("48;2;222;224;228"), "darker on a light one");
+    assert_eq!(tint("#282c34", false).as_deref(), Some("48;5;237"));
+    assert_eq!(tint("#eff1f5", false).as_deref(), Some("48;5;254"));
+    // Unknown: no background to guess wrong, the bar at its left says it all.
+    let s = screen((40, 8), "herdr-core", "", "recent \u{b7} 1", &["o t1".into()], (0, 0), "");
+    assert!(s.contains("\x1b[m\x1b[36m\u{258c}\x1b[39m o t1"), "{s:?}");
 }
 
 #[test]
@@ -80,7 +94,8 @@ fn children_sit_under_their_parent_with_guide_lines() {
     ];
     let want =
         ["o t1", "o \u{251c}\u{2500} t4", "o \u{2502}  \u{2514}\u{2500} t6", "o \u{2514}\u{2500} t5", "o t2", "o t7"];
-    assert_eq!(table(&items, usize::MAX), want, "a child of a finished parent is a root");
+    let rows: Vec<String> = table(&items, usize::MAX).iter().map(|l| plain(l)).collect();
+    assert_eq!(rows, want, "a child of a finished parent is a root");
 }
 
 #[test]
@@ -107,8 +122,9 @@ fn folding_never_hides_what_needs_you() {
         "o \u{251c}\u{2500} t3",
         "o \u{251c}\u{2500} t6",
         "o \u{2502}  \u{2514}\u{2500} t8",
-        "  \u{2514}\u{2500} \x1b[2m3 more\x1b[22m",
+        "  \u{2514}\u{2500} 3 more",
     ];
+    let shown: Vec<String> = shown.iter().map(|l| plain(l)).collect();
     assert_eq!(shown, want, "with the parent that leads to it");
 }
 
@@ -188,7 +204,7 @@ fn a_search_lands_on_the_closest_match() {
 fn a_search_marks_the_letters_it_found_and_dims_what_only_leads_there() {
     // Marked letters in brackets, dim text in braces.
     let show = |line: &String| {
-        let marks = [("\x1b[4m\x1b[36m", "["), ("\x1b[24m\x1b[39m", "]"), ("\x1b[2m", "{"), ("\x1b[22m", "}")];
+        let marks = [("\x1b[22m\x1b[4m\x1b[36m", "["), ("\x1b[24m\x1b[39m", "]"), ("\x1b[2m", "{"), ("\x1b[22m", "}")];
         marks.iter().fold(line.clone(), |line, (code, mark)| line.replace(code, mark)).replace("][", "")
     };
     let kid = Item { note: "tests?".into(), since: "3m".into(), ..item("t3", "my tests  sh", Some("t1")) };
@@ -199,27 +215,34 @@ fn a_search_marks_the_letters_it_found_and_dims_what_only_leads_there() {
     };
     assert_eq!(
         search("Tes"),
-        ["o {t1     boss  pi}", "o \u{2514}\u{2500} t3  my [tes]ts  sh {3m}  tests?", "o [t]4     th[e] we[s]t"],
+        ["o {t1     boss  pi}", "o {\u{2514}\u{2500} }t3  my [tes]ts  sh {3m}  tests?", "o [t]4     th[e] we[s]t"],
         "in one piece where it can be, never in what isn't searched"
     );
-    assert_eq!(search("3")[1], "o \u{2514}\u{2500} t[3]  my tests  sh {3m}  tests?");
+    assert_eq!(search("3")[1], "o {\u{2514}\u{2500} }t[3]  my tests  sh {3m}  tests?");
     assert_eq!(search("")[0], "o t1     boss  pi");
 }
 
 #[test]
 fn a_long_list_says_how_much_is_above_and_below() {
     let lines: Vec<String> = (1..=20).map(|n| format!("row{n}")).collect();
-    let shown = |cols, top| {
-        let mut t = ghostty_vt::Terminal::new(cols, 10, 0);
-        t.write(screen((cols, 10), "herdr-core", "", "recent  20/20", &lines, top, top).as_bytes());
-        t.screen_rows()
-    };
-    for cols in [80, 24] {
-        let (start, middle, end) = (shown(cols, 0), shown(cols, 5), shown(cols, 14));
-        assert!(!start[2].contains("more") && start[9].trim_end().ends_with("\u{2193} 14 more"), "{start:?}");
-        assert!(middle[2].contains("\u{2191} 5 more") && middle[9].contains("\u{2193} 9 more"), "{middle:?}");
-        assert!(end[2].contains("\u{2191} 14 more") && !end[9].contains("more"), "{end:?}");
-        assert!(middle[3].contains("row6") && middle[8].contains("row11"), "no row is lost to it: {middle:?}");
+    // A low screen spends no line on air; a tall one does.
+    for (cols, rows, rule, fits) in [(80, 10, 2, 6), (24, 10, 2, 6), (80, 18, 4, 11)] {
+        let shown = |top: usize| {
+            let mut t = ghostty_vt::Terminal::new(cols, rows, 0);
+            let page = screen((cols, rows), "herdr-core", "", "recent \u{b7} 20", &lines, (top, top), "");
+            t.write(page.as_bytes());
+            let rows = t.screen_rows();
+            let last = rows.last().unwrap().trim_end().to_string();
+            (rows[rule].trim_end().to_string(), rows[rule + 1..=rule + fits].join("\n"), last)
+        };
+        let (rule, seen, last) = shown(0);
+        assert!(!rule.contains("more") && last.ends_with(&format!("\u{2193} {} more", 20 - fits)), "{rule}\n{last}");
+        assert!(seen.contains("row1 ") || seen.contains("row1\n"), "{seen}");
+        let (rule, seen, last) = shown(5);
+        assert!(rule.ends_with("\u{2191} 5 more") && last.ends_with(&format!("\u{2193} {} more", 15 - fits)), "{last}");
+        assert!(seen.contains("row6") && seen.contains(&format!("row{}", 5 + fits)), "no row is lost to it: {seen}");
+        let (rule, _, last) = shown(20 - fits);
+        assert!(rule.contains("\u{2191}") && !last.contains("more"), "{rule}\n{last}");
     }
 }
 
