@@ -20,10 +20,21 @@ pub enum AgentStatus {
     Done,
     Unknown,
     Waiting,
+    /// The program says it failed. The reference shows such an agent as
+    /// `Unknown`, which reads as a quiet one.
+    Error,
+}
+
+impl AgentStatus {
+    /// Whether the user has something to answer, fix or read there.
+    pub(crate) fn needs_attention(self) -> bool {
+        matches!(self, Self::Blocked | Self::Error | Self::Done)
+    }
 }
 
 pub(crate) fn status_icon(status: AgentStatus, style: StatusIndicatorStyle) -> &'static str {
     match (style, status) {
+        (_, AgentStatus::Error) => "!",
         (
             StatusIndicatorStyle::Dots,
             AgentStatus::Working | AgentStatus::Blocked | AgentStatus::Done,
@@ -42,7 +53,8 @@ pub(crate) fn status_icon(status: AgentStatus, style: StatusIndicatorStyle) -> &
 
 pub(crate) fn status_priority(status: AgentStatus) -> u8 {
     match status {
-        AgentStatus::Blocked => 5,
+        AgentStatus::Blocked => 6,
+        AgentStatus::Error => 5,
         AgentStatus::Done => 4,
         AgentStatus::Working => 3,
         AgentStatus::Waiting => 2,
@@ -55,6 +67,7 @@ pub(crate) fn status_text(status: AgentStatus) -> &'static str {
     match status {
         AgentStatus::Working => "working",
         AgentStatus::Blocked => "blocked",
+        AgentStatus::Error => "error",
         AgentStatus::Done => "done",
         AgentStatus::Waiting => "waiting",
         AgentStatus::Idle => "idle",
@@ -65,7 +78,7 @@ pub(crate) fn status_text(status: AgentStatus) -> &'static str {
 pub(crate) fn status_color(status: AgentStatus, palette: &Palette) -> Color {
     match status {
         AgentStatus::Working => palette.yellow,
-        AgentStatus::Blocked => palette.red,
+        AgentStatus::Blocked | AgentStatus::Error => palette.red,
         AgentStatus::Done => palette.teal,
         AgentStatus::Waiting => palette.peach,
         AgentStatus::Idle => palette.green,
@@ -87,6 +100,7 @@ pub(crate) fn agent_status_from_word(word: &str) -> AgentStatus {
     match word {
         "working" => AgentStatus::Working,
         "blocked" => AgentStatus::Blocked,
+        "error" => AgentStatus::Error,
         "done" | "ready" | "finished" => AgentStatus::Done,
         "idle" => AgentStatus::Idle,
         _ => AgentStatus::Unknown,
@@ -99,7 +113,8 @@ mod tests {
 
     #[test]
     fn priority_orders_blocked_first() {
-        assert!(status_priority(AgentStatus::Blocked) > status_priority(AgentStatus::Done));
+        assert!(status_priority(AgentStatus::Blocked) > status_priority(AgentStatus::Error));
+        assert!(status_priority(AgentStatus::Error) > status_priority(AgentStatus::Done));
         assert!(status_priority(AgentStatus::Done) > status_priority(AgentStatus::Working));
         assert!(status_priority(AgentStatus::Working) > status_priority(AgentStatus::Waiting));
         assert!(status_priority(AgentStatus::Waiting) > status_priority(AgentStatus::Idle));
@@ -142,6 +157,18 @@ mod tests {
             AgentStatus::Unknown,
         ] {
             assert_ne!(color, status_color(other, &palette), "{other:?}");
+        }
+    }
+
+    /// A failed agent must not pass for a quiet or a blocked one, whatever the glyph style.
+    #[test]
+    fn error_reads_as_an_error_in_both_styles() {
+        assert_eq!(agent_status_from_word("error"), AgentStatus::Error);
+        assert_eq!(status_text(AgentStatus::Error), "error");
+        let palette = Palette::catppuccin();
+        assert_eq!(status_color(AgentStatus::Error, &palette), palette.red);
+        for style in [StatusIndicatorStyle::Dots, StatusIndicatorStyle::Symbols] {
+            assert_eq!(status_icon(AgentStatus::Error, style), "!");
         }
     }
 

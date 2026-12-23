@@ -44,7 +44,15 @@ These are the sidebar changes of the Herdr v1 fork, carried over to the new core
 - **`agent_icon` token.** A one-cell mark for the agent (`✳` Claude, `❂` Codex, `✦` Gemini,
   `π` Pi, `◆` otherwise) in the status colour, for use in `[ui.sidebar.agents] rows`.
 - **Title-first agent rows.** The default rows lead with the session title and spell out the
-  status only when it is done or blocked.
+  status only when it is done, blocked or in error.
+- **Failed agents.** An agent that reports `error` shows a red `!` and the word, and its space,
+  tab and chip show it too. Upstream draws it as a quiet, unknown one.
+- **Why an agent stopped.** A blocked or failed agent gets a line with its message or what it
+  waits for. In your own `rows`, the `state_reason` token places it.
+- **Out of view.** A list too long for its panel ends with how many entries are above and below,
+  and marks a side that hides an agent waiting on you.
+- **Go to.** `e` lists the failed agents, a search marks what it matched and also looks in the
+  reasons, and the footer has the selected agent's whole reason.
 - **Mobile switcher.** It names the chosen space (`agents · name`), leaves folded agents out and
   offers `× show all spaces`.
 
@@ -55,7 +63,10 @@ Defaults that differ from upstream hc-tui:
 | `ui.agent_panel_sort` | `priority` | `spaces` |
 | `ui.agent_panel_space_headers` | `false` | `true` |
 | `ui.status_indicators` | `dots` | `symbols` |
-| `ui.sidebar.agents.rows` | state icon, machine, space, tab / agent | state icon, title / agent, status when done or blocked |
+| `ui.sidebar.agents.rows` | state icon, machine, space, tab / agent | state icon, title / agent, status when done, blocked or in error / reason |
+
+The default theme's current-row background and separator lines are one step lighter than
+upstream's, which are exactly the background of a terminal that uses Catppuccin Mocha itself.
 
 Behaviour that differs from upstream hc-tui:
 
