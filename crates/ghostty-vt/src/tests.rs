@@ -343,3 +343,13 @@ fn legacy_paint_keeps_wrapped_rows_on_a_wider_viewer() {
     viewer.write(&source.paint(0));
     assert_eq!(viewer.plain_text(), "ABCDE\nFGH");
 }
+
+#[test]
+fn width_counts_the_cells_a_terminal_uses() {
+    for (text, cells) in [("abc", 3), ("\u{9879}\u{76ee}", 4), ("\u{270d}\u{fe0f}", 2), ("e\u{301}", 1), ("", 0)] {
+        assert_eq!(width(text), cells, "{text:?}");
+        let mut t = Terminal::new(10, 1, 0);
+        t.write(format!("{text}\x1b[6n").as_bytes());
+        assert_eq!(t.take_responses(), format!("\x1b[1;{}R", cells + 1).as_bytes(), "{text:?}");
+    }
+}

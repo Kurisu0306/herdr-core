@@ -103,7 +103,7 @@ fn draw(items: &[Item], rows: &[(Row, String)], cols: usize) -> Vec<String> {
     let width = rows
         .iter()
         .filter_map(|(row, prefix)| match row {
-            Row::Item(i) => Some(head(*i, prefix).chars().count()),
+            Row::Item(i) => Some(self::width(&head(*i, prefix))),
             Row::More { .. } => None,
         })
         .max()
@@ -113,7 +113,7 @@ fn draw(items: &[Item], rows: &[(Row, String)], cols: usize) -> Vec<String> {
             .map(|(row, prefix)| match row {
                 Row::Item(i) => {
                     let head = head(*i, prefix);
-                    let pad = width - head.chars().count();
+                    let pad = width - self::width(&head);
                     format!("{} {head}{}  {}", items[*i].mark, " ".repeat(pad), rest(&items[*i])).trim_end().to_string()
                 }
                 Row::More { hidden, .. } => format!("  {prefix}\x1b[2m{hidden} more\x1b[22m"),
@@ -121,17 +121,17 @@ fn draw(items: &[Item], rows: &[(Row, String)], cols: usize) -> Vec<String> {
             .collect()
     };
     let wide = lines(&|item| item.rest.clone());
-    if wide.iter().all(|line| plain(line).chars().count() <= cols) {
+    if wide.iter().all(|line| self::width(line) <= cols) {
         return wide;
     }
     lines(&|item| {
-        let tail = plain(&item.tail).chars().count();
+        let tail = self::width(&item.tail);
         let room = cols.saturating_sub(width + 4 + tail + 2 * usize::from(tail > 0));
-        let short = match item.short.chars().count() {
+        let short = match self::width(&item.short) {
             n if n <= room => item.short.clone(),
             _ => clip(&item.short, room.saturating_sub(1)).trim_end().to_string() + "\u{2026}",
         };
-        let gap = room.saturating_sub(plain(&short).chars().count());
+        let gap = room.saturating_sub(self::width(&short));
         let sep = if tail > 0 { "  " } else { "" };
         format!("{short}{}{sep}{}", " ".repeat(gap), item.tail)
     })
@@ -201,16 +201,27 @@ pub fn plain(label: &str) -> String {
     shown_chars(label).filter(|(shown, _)| *shown).map(|(_, c)| c).collect()
 }
 
-/// The first `n` visible characters, color codes kept.
-fn clip(label: &str, n: usize) -> String {
-    let mut shown = 0;
-    shown_chars(label)
-        .take_while(|(v, _)| {
-            shown += usize::from(*v);
-            shown <= n
-        })
-        .map(|(_, c)| c)
-        .collect()
+/// How many cells the label takes up on screen.
+pub fn width(label: &str) -> usize {
+    ghostty_vt::width(&plain(label))
+}
+
+/// As much of the label as fits in `cells`, color codes kept.
+fn clip(label: &str, cells: usize) -> String {
+    if width(label) <= cells {
+        return label.into();
+    }
+    let (mut out, mut text) = (String::new(), String::new());
+    for (shown, c) in shown_chars(label) {
+        if shown {
+            text.push(c);
+            if ghostty_vt::width(&text) > cells {
+                break;
+            }
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// Every character of `query` appears in `text`, in order.
@@ -288,31 +299,44 @@ fn next_input(carry: &mut Vec<u8>) -> Option<Vec<u8>> {
 /// The whole screen: title, prompt with the order and match count, a rule,
 /// the rows scrolled so `selected` shows, and key hints on the last line.
 fn screen(
+    (cols, rows): (u16, u16),
     title: &str,
     query: &str,
-    sort: &str,
-    count: (usize, usize),
+    tally: &str,
     lines: &[String],
     selected: usize,
     top: usize,
 ) -> String {
-    let (cols, rows) = window_size();
     let (cols, rows) = (cols as usize, rows as usize);
-    let tally = format!("{sort}  {}/{}", count.0, count.1);
-    let gap = cols.saturating_sub(query.chars().count() + tally.len() + 6);
-    let mut s = format!("\x1b[H\x1b[2J \x1b[1m{title}\x1b[22m\r\n");
+    // A long query scrolls: its end, where typing happens, stays in view.
+    let mut query = query;
+    while width(query) + 4 > cols && !query.is_empty() {
+        query = &query[query.chars().next().map_or(0, char::len_utf8)..];
+    }
+    let tally = if width(query) + tally.len() + 6 > cols { "" } else { tally };
+    let gap = cols.saturating_sub(width(query) + tally.len() + 6);
+    let mut s = format!("\x1b[H\x1b[2J \x1b[1m{}\x1b[22m\r\n", clip(title, cols.saturating_sub(1)));
     s.push_str(&format!(" \x1b[36m\u{203a}\x1b[39m {query}\u{258f}{}\x1b[2m{tally}\x1b[22m\r\n", " ".repeat(gap)));
     s.push_str(&format!("\x1b[2m{}\x1b[22m\r\n", "\u{2500}".repeat(cols)));
     for (i, line) in lines.iter().enumerate().skip(top).take(rows.saturating_sub(4)) {
         let line = clip(line, cols.saturating_sub(2));
         if i == selected {
-            let pad = cols.saturating_sub(plain(&line).chars().count() + 2);
+            let pad = cols.saturating_sub(width(&line) + 2);
             s.push_str(&format!("\x1b[48;5;237m\x1b[36m\u{203a}\x1b[39m {line}{}\x1b[0m\r\n", " ".repeat(pad)));
         } else {
             s.push_str(&format!("  {line}\r\n"));
         }
     }
-    s.push_str(&format!("\x1b[{rows};1H \x1b[2m\u{2191}\u{2193} move   enter choose   tab sort   esc quit\x1b[22m"));
+    // Only the hints that fit: a last line that wraps would scroll the title away.
+    let mut hints = String::new();
+    for hint in ["\u{2191}\u{2193} move", "enter choose", "esc quit", "tab sort"] {
+        let next = if hints.is_empty() { format!(" {hint}") } else { format!("{hints}   {hint}") };
+        if width(&next) > cols {
+            break;
+        }
+        hints = next;
+    }
+    s.push_str(&format!("\x1b[{rows};1H\x1b[2m{hints}\x1b[22m"));
     s
 }
 
@@ -330,10 +354,13 @@ pub fn pick(title: &str, orders: &[(&str, Vec<Item>)]) -> Option<String> {
         let shown = visible(items, &query);
         let rows = layout(items, &shown, query.is_empty().then_some(&open));
         selected = selected.min(rows.len().saturating_sub(1));
-        let height = (window_size().1 as usize).saturating_sub(4).max(1);
+        let size = window_size();
+        let height = (size.1 as usize).saturating_sub(4).max(1);
         top = top.min(selected).max((selected + 1).saturating_sub(height));
-        let cols = (window_size().0 as usize).saturating_sub(2);
-        let now = screen(title, &query, name, (shown.len(), items.len()), &draw(items, &rows, cols), selected, top);
+        let cols = (size.0 as usize).saturating_sub(2);
+        let lines = draw(items, &rows, cols);
+        let tally = format!("{name}  {}/{}", shown.len(), items.len());
+        let now = screen(size, title, &query, &tally, &lines, selected, top);
         if now != drawn {
             out(now.as_bytes());
             drawn = now;
@@ -410,11 +437,34 @@ mod tests {
         let rows = layout(std::slice::from_ref(&it), &[0], None);
         assert_eq!(draw(std::slice::from_ref(&it), &rows, 80), ["o t1  a-long-name  pi  some-folder  done"]);
         let narrow = draw(std::slice::from_ref(&it), &rows, 24).remove(0);
-        assert_eq!(narrow.chars().count(), 24, "{narrow}");
+        assert_eq!(width(&narrow), 24, "{narrow}");
         assert!(
             narrow.starts_with("o t1  herdr-core") && narrow.contains('\u{2026}') && narrow.ends_with("  done"),
             "{narrow}"
         );
+    }
+
+    #[test]
+    fn every_row_stays_on_its_own_line_whatever_the_width_and_script() {
+        let place = "\u{9879}\u{76ee}\u{6587}\u{6863}-\u{6d4b}\u{8bd5}\u{76ee}\u{5f55}";
+        let row = |value: &str, name: &str| Item {
+            short: format!("{name} \u{b7} {place}"),
+            tail: "\x1b[2mworking\x1b[22m".into(),
+            ..item(value, &format!("{name}  {place}  working"), None)
+        };
+        let items = [row("t1", "docs"), row("t2", "\u{8d6b}\u{5c14}\u{5fb7}")];
+        for (cols, query) in [(80, ""), (46, ""), (40, ""), (24, "a query longer than the screen is wide")] {
+            let lines = draw(&items, &layout(&items, &[0, 1], None), cols as usize - 2);
+            let mut t = ghostty_vt::Terminal::new(cols, 8, 0);
+            t.write(screen((cols, 8), "herdr-core", query, "recent  2/2", &lines, 0, 0).as_bytes());
+            let rows = t.screen_rows();
+            assert!(rows[0].starts_with(" herdr-core"), "{cols}: the title scrolled away\n{}", rows.join("\n"));
+            assert!(rows[1].contains('\u{258f}'), "{cols}: the cursor\n{}", rows.join("\n"));
+            for (at, value) in [(3, "t1"), (4, "t2")] {
+                assert!(rows[at].contains(value) && rows[at].contains("working"), "{cols}\n{}", rows.join("\n"));
+            }
+            assert!(rows[5].trim().is_empty() && rows[7].contains("move"), "{cols}\n{}", rows.join("\n"));
+        }
     }
 
     #[test]

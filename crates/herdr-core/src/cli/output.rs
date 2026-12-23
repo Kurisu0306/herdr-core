@@ -99,7 +99,7 @@ pub(super) fn items(terminals: &[Value], header: bool) -> Vec<picker::Item> {
         })
         .collect();
     let widths: Vec<usize> = (0..4)
-        .map(|c| match cells.iter().map(|row| row[c].chars().count()).max().unwrap_or(0) {
+        .map(|c| match cells.iter().map(|row| picker::width(&row[c])).max().unwrap_or(0) {
             0 => 0,
             w if header => w.max(TITLES[c].len()),
             w => w,
@@ -109,7 +109,7 @@ pub(super) fn items(terminals: &[Value], header: bool) -> Vec<picker::Item> {
     let line = |row: &[String], dim: [bool; 4], last: &str| {
         let mut rest = String::new();
         for (c, cell) in row.iter().enumerate().filter(|(c, _)| widths[*c] > 0) {
-            let pad = " ".repeat(widths[c] - cell.chars().count());
+            let pad = " ".repeat(widths[c] - picker::width(cell));
             let (on, off) = if dim[c] { ("\x1b[2m", "\x1b[22m") } else { ("", "") };
             rest.push_str(&format!("{on}{cell}{off}{pad}  "));
         }

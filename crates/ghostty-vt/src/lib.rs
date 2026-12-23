@@ -257,6 +257,7 @@ mod ffi {
         pub fn ghostty_key_event_set_mods(ev: KeyEvent, mods: u16);
         pub fn ghostty_key_event_set_utf8(ev: KeyEvent, utf8: *const u8, len: usize);
         pub fn ghostty_key_event_set_unshifted_codepoint(ev: KeyEvent, cp: u32);
+        pub fn ghostty_unicode_grapheme_width(cps: *const u32, len: usize, width: *mut u8) -> usize;
         pub fn ghostty_mouse_encoder_new(alloc: *const c_void, out: *mut MouseEncoder) -> i32;
         pub fn ghostty_mouse_encoder_free(e: MouseEncoder);
         pub fn ghostty_mouse_encoder_setopt(e: MouseEncoder, opt: i32, value: *const c_void);
@@ -390,6 +391,19 @@ extern "C" fn on_device_attributes(_: ffi::Terminal, _: *mut c_void, out: *mut f
         }
     };
     true
+}
+
+/// How many cells `text` takes up, counted the way a [`Terminal`] lays it out.
+pub fn width(text: &str) -> usize {
+    let codepoints: Vec<u32> = text.chars().map(u32::from).collect();
+    let (mut rest, mut cells) = (&codepoints[..], 0);
+    while !rest.is_empty() {
+        let mut width = 0u8;
+        let read = unsafe { ffi::ghostty_unicode_grapheme_width(rest.as_ptr(), rest.len(), &mut width) };
+        rest = &rest[read..];
+        cells += usize::from(width);
+    }
+    cells
 }
 
 impl Terminal {
