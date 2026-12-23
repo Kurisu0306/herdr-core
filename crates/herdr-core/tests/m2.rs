@@ -810,6 +810,41 @@ fn a_search_in_the_picker_chooses_the_match_not_its_parent_or_a_new_shell() {
 }
 
 #[test]
+fn an_open_picker_follows_what_happens_and_keeps_the_cursor_on_its_row() {
+    let s = Session::new();
+    // Blocked with a message ("Apply 3 changes?"), then gone.
+    let ask =
+        r"read x; printf '\033]7501;state=blocked:kind=permission:msg=QXBwbHkgMyBjaGFuZ2VzPw==\033\\'; read x; exit 3";
+    let ask = run(&s, &["--name", "ask", "sh", "-c", ask]);
+    run(&s, &["--name", "calm", "sh", "-c", "echo i-am-calm; sleep 100"]);
+    let bin = s.bin.display().to_string();
+    let picker = run(&s, &[&bin, "attach"]);
+    let mut v = Viewer::attach(&s, &picker, 80, 24, json!({}));
+    // Newest first: the picker itself, calm, ask.
+    v.shows("ask");
+    v.typed(b"\x1b[B");
+    v.until("the cursor on calm", |v| cursor_row(v).contains("calm"));
+
+    s.json(&["send", &ask, "go"]);
+    v.shows("blocked  Apply 3 changes?");
+    run(&s, &["--name", "late", "sh", "-c", "sleep 100"]);
+    v.shows("late");
+    s.json(&["send", "--force", &ask, "go"]);
+    v.shows("exit 3");
+    let rows: Vec<String> = v.text().lines().map(String::from).collect();
+    let at = |name: &str| rows.iter().position(|r| r.contains(name)).unwrap_or_else(|| panic!("{name}: {rows:?}"));
+    assert!(at("calm") < at("ask") && at("ask") < at("late"), "nothing moves while you look: {rows:?}");
+    assert!(cursor_row(&v).contains("calm"), "{rows:?}");
+    v.typed(b"\r");
+    v.shows("i-am-calm");
+}
+
+/// The picker's row under the cursor.
+fn cursor_row(v: &Viewer) -> String {
+    v.text().lines().skip(3).find(|l| l.contains('\u{203a}')).unwrap_or_default().into()
+}
+
+#[test]
 fn hc_attach_relays_both_ways_and_detaches_on_ctrl_backslash() {
     let s = Session::new();
     let inner = run(&s, &["sh", "-c", "echo inner-ready; while read l; do echo inner-got-$l; done"]);

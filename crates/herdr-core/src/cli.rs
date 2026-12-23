@@ -16,6 +16,7 @@ mod file;
 mod machine;
 mod network;
 mod output;
+mod pick;
 mod run;
 mod server;
 mod streams;
@@ -24,6 +25,7 @@ use file::*;
 use machine::*;
 use network::*;
 use output::*;
+use pick::*;
 use run::*;
 use server::*;
 use update::*;
@@ -280,98 +282,6 @@ fn interactive(json: bool) -> bool {
 fn call(paths: &Paths, method: &str, params: Value) -> Result<Value, RpcError> {
     let stream = client::connect_or_start(paths)?;
     client::call(&stream, method, params).map_err(|e| client::explain_closed(paths, e))
-}
-
-/// The given target, else a picker in a terminal, else an error naming the
-/// candidates: live terminals, or with `finished` (for rm) finished ones.
-fn target(paths: &Paths, given: Option<String>, json: bool, finished: bool) -> Result<String, RpcError> {
-    if let Some(t) = given {
-        return Ok(t);
-    }
-    let list = call(paths, "terminal.list", json!({"all": finished}))?;
-    let state = if finished { "finished" } else { "live" };
-    let live: Vec<&Value> =
-        list["terminals"].as_array().into_iter().flatten().filter(|t| t["state"] == state).collect();
-    if interactive(json) {
-        let live: Vec<Value> = live.into_iter().cloned().collect();
-        let orders: Vec<_> = orders(&live).into_iter().map(|(name, ts)| (name, items(&ts, false))).collect();
-        return picker::pick("which terminal?", &orders).ok_or_else(cancelled);
-    }
-    let names: Vec<String> = live
-        .iter()
-        .map(|t| match t["name"].as_str() {
-            Some(name) => format!("{} ({name})", t["address"].as_str().unwrap_or("?")),
-            None => t["address"].as_str().unwrap_or("?").to_string(),
-        })
-        .collect();
-    let message = if names.is_empty() {
-        format!("no terminal given, and none are {state}")
-    } else {
-        format!("which terminal? {}", names.join(", "))
-    };
-    Err(RpcError::new("needs_target", message, "pass an address like t7 or a name"))
-}
-
-fn cancelled() -> RpcError {
-    RpcError::new("cancelled", "", "")
-}
-
-/// Bare `hc`: a picker with "new" on top in a terminal, an overview when piped.
-fn bare(paths: &Paths, json: bool) -> Result<Option<Out>, RpcError> {
-    let list = call(paths, "terminal.list", json!({}))?;
-    if !interactive(json) {
-        let mut r = list;
-        r["commands"] = json!(["hc run <cmd>", "hc ls", "hc read <t>", "hc attach <t>", "hc --skill"]);
-        let human = table(&r);
-        return Ok(Some(Out { json: r, human }));
-    }
-    let mut choices = vec![picker::Item {
-        value: String::new(),
-        mark: "\x1b[36m+\x1b[39m".into(),
-        head: "new".into(),
-        rest: "\x1b[2ma shell here\x1b[22m".into(),
-        short: "a shell here".into(),
-        search: vec!["new".into(), "a shell here".into()],
-        fresh: true,
-        ..Default::default()
-    }];
-    // A shell on each connected machine too (`+name`: no address starts with +),
-    // but not on a temporary one: a sandbox is an agent's, not a place to go.
-    let connected = list["machines"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|m| m["state"] == "connected" && m["temporary"] != true);
-    choices.extend(connected.filter_map(|m| m["name"].as_str()).map(|name| picker::Item {
-        value: format!("+{name}"),
-        mark: "\x1b[36m+\x1b[39m".into(),
-        head: format!("new on {name}"),
-        rest: "\x1b[2ma shell there, in its home\x1b[22m".into(),
-        short: format!("a shell on {name}"),
-        search: vec![format!("new on {name}"), "a shell there, in its home".into()],
-        fresh: true,
-        ..Default::default()
-    }));
-    let terminals = list["terminals"].as_array().map(Vec::as_slice).unwrap_or_default();
-    let orders: Vec<_> = orders(terminals)
-        .into_iter()
-        .map(|(name, ts)| (name, choices.iter().cloned().chain(items(&ts, false)).collect()))
-        .collect();
-    let chosen = picker::pick("herdr-core", &orders).ok_or_else(cancelled)?;
-    let address = if chosen.is_empty() {
-        // Our shell if we have one, else the machine's own (Windows has no $SHELL).
-        let argv: Vec<String> = std::env::var("SHELL").into_iter().filter(|s| !s.is_empty()).collect();
-        let r = call(paths, "terminal.run", json!({"argv": argv, "cwd": here()}))?;
-        r["address"].as_str().unwrap_or_default().to_string()
-    } else if let Some(machine) = chosen.strip_prefix('+') {
-        // No program: its own shell, whatever that is there.
-        let r = call(paths, "terminal.run", json!({"on": machine}))?;
-        r["address"].as_str().unwrap_or_default().to_string()
-    } else {
-        chosen
-    };
-    eprintln!("{}", crate::attach::run(paths, &address, false, 0)?);
-    Ok(None)
 }
 
 /// `json`: print JSON (asked, or piped). `asked`: `--json` itself, not a

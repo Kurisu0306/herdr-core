@@ -35,6 +35,9 @@ pub struct Item {
     pub needs_you: bool,
 }
 
+/// The items in one order, and the order's name.
+pub type Order = (&'static str, Vec<Item>);
+
 #[derive(PartialEq, Debug)]
 enum Row {
     Item(usize),
@@ -47,8 +50,8 @@ enum Row {
 
 /// The `shown` items in tree order with guide prefixes: each child right
 /// under its parent, and a child whose parent isn't shown is a root. With
-/// `fold`, parents not in it fold their children.
-fn layout(items: &[Item], shown: &[usize], fold: Option<&HashSet<usize>>) -> Vec<(Row, String)> {
+/// `fold`, parents whose value is not in it fold their children.
+fn layout(items: &[Item], shown: &[usize], fold: Option<&HashSet<String>>) -> Vec<(Row, String)> {
     let kids = |i: usize| -> Vec<usize> {
         shown.iter().copied().filter(|&k| items[k].parent.as_deref() == Some(items[i].value.as_str())).collect()
     };
@@ -64,13 +67,13 @@ fn layout(items: &[Item], shown: &[usize], fold: Option<&HashSet<usize>>) -> Vec
         own: String,
         below: String,
         kids: &dyn Fn(usize) -> Vec<usize>,
-        fold: Option<&HashSet<usize>>,
+        fold: Option<&HashSet<String>>,
         out: &mut Vec<(Row, String)>,
     ) {
         out.push((Row::Item(i), own));
         let kids_here = kids(i);
         let (mut shown, mut rest) = (kids_here.clone(), Vec::new());
-        if fold.is_some_and(|open| !open.contains(&i)) {
+        if fold.is_some_and(|open| !open.contains(&items[i].value)) {
             let keep = |(n, k): &(usize, usize)| *n < FOLD_KEEP || needs_you(*k, items, kids);
             let (kept, folded): (Vec<_>, Vec<_>) = kids_here.into_iter().enumerate().partition(keep);
             // A row that says "1 more" is no shorter than the one it hides.
@@ -332,7 +335,8 @@ fn screen(
     }
     let tally = if width(query) + tally.len() + 6 > cols { "" } else { tally };
     let gap = cols.saturating_sub(width(query) + tally.len() + 6);
-    let mut s = format!("\x1b[H\x1b[2J \x1b[1m{}\x1b[22m\r\n", clip(title, cols.saturating_sub(1)));
+    // Drawn in one go (2026), so a list that changes doesn't flicker.
+    let mut s = format!("\x1b[?2026h\x1b[H\x1b[2J \x1b[1m{}\x1b[22m\r\n", clip(title, cols.saturating_sub(1)));
     s.push_str(&format!(" \x1b[36m\u{203a}\x1b[39m {query}\u{258f}{}\x1b[2m{tally}\x1b[22m\r\n", " ".repeat(gap)));
     s.push_str(&format!("\x1b[2m{}\x1b[22m\r\n", "\u{2500}".repeat(cols)));
     for (i, line) in lines.iter().enumerate().skip(top).take(rows.saturating_sub(4)) {
@@ -356,24 +360,70 @@ fn screen(
         }
         hints = next;
     }
-    s.push_str(&format!("\x1b[{rows};1H\x1b[2m{hints}\x1b[22m"));
+    s.push_str(&format!("\x1b[{rows};1H\x1b[2m{hints}\x1b[22m\x1b[?2026l"));
     s
+}
+
+/// What a row is, whatever order the items are in: the item's value, or its
+/// parent's for the children folded under it.
+fn key(items: &[Item], row: &Row) -> (bool, String) {
+    match row {
+        Row::Item(i) => (false, items[*i].value.clone()),
+        Row::More { parent, .. } => (true, items[*parent].value.clone()),
+    }
+}
+
+/// Items that changed keep the order they had, new ones go last: nothing
+/// moves while you aim at it. Tab sorts again.
+fn settle(items: &mut [Item], before: &[Item]) {
+    items.sort_by_cached_key(|i| before.iter().position(|b| b.value == i.value).unwrap_or(usize::MAX));
+}
+
+/// Where the row the cursor was on is now. If it would fold away, its parents
+/// open instead. None: it is gone.
+fn find(items: &[Item], query: &str, open: &mut HashSet<String>, was: &(bool, String)) -> Option<usize> {
+    let at = |open: &HashSet<String>, want: &(bool, String)| {
+        layout(items, &visible(items, query), query.is_empty().then_some(open))
+            .iter()
+            .position(|(row, _)| key(items, row) == *want)
+    };
+    let item = (false, was.1.clone());
+    at(open, was).or_else(|| at(open, &item)).or_else(|| {
+        let parent = |value: &str| items.iter().find(|i| i.value == value)?.parent.clone();
+        let mut up = parent(&item.1);
+        while let Some(p) = up {
+            up = parent(&p);
+            open.insert(p);
+        }
+        at(open, &item)
+    })
 }
 
 /// Shows the items in the first of `orders` (Tab moves to the next); returns
 /// the chosen value, or None on Esc / ctrl+c. Each order holds the same items.
-pub fn pick(title: &str, orders: &[(&str, Vec<Item>)]) -> Option<String> {
+/// `news` has them again when something changed.
+pub fn pick(title: &str, mut orders: Vec<Order>, mut news: impl FnMut() -> Option<Vec<Order>>) -> Option<String> {
     let mut sort = 0;
     let _raw = RawMode::enter();
     crate::attach::catch_termination();
     out(b"\x1b[?1049h\x1b[?25l");
     let (mut query, mut selected, mut top, mut carry) = (String::new(), 0usize, 0usize, Vec::new());
     let (mut open, mut drawn) = (HashSet::new(), String::new());
+    // The row under the cursor, to find it again when the items change.
+    let mut cursor = None;
     let chosen = loop {
+        if let Some(mut new) = news() {
+            settle(&mut new[sort].1, &orders[sort].1);
+            orders = new;
+            if let Some(at) = cursor.and_then(|was| find(&orders[sort].1, &query, &mut open, &was)) {
+                selected = at;
+            }
+        }
         let (name, items) = &orders[sort];
         let shown = visible(items, &query);
         let rows = layout(items, &shown, query.is_empty().then_some(&open));
         selected = selected.min(rows.len().saturating_sub(1));
+        cursor = rows.get(selected).map(|(row, _)| key(items, row));
         let size = window_size();
         let height = (size.1 as usize).saturating_sub(4).max(1);
         top = top.min(selected).max((selected + 1).saturating_sub(height));
@@ -398,7 +448,7 @@ pub fn pick(title: &str, orders: &[(&str, Vec<Item>)]) -> Option<String> {
                     match rows.get(selected.min(rows.len().saturating_sub(1))) {
                         Some((Row::Item(i), _)) => leave = Some(Some(items[*i].value.clone())),
                         Some((Row::More { parent, .. }, _)) => {
-                            open.insert(*parent);
+                            open.insert(items[*parent].value.clone());
                         }
                         None => leave = Some(None),
                     }
@@ -414,11 +464,9 @@ pub fn pick(title: &str, orders: &[(&str, Vec<Item>)]) -> Option<String> {
                     query.push(c);
                     selected = best(&orders[sort].1, &query);
                 }
-                // Folds are kept by row index, which another order moves.
                 Key::Tab => {
                     sort = (sort + 1) % orders.len();
                     selected = best(&orders[sort].1, &query);
-                    open.clear();
                 }
                 Key::Other => {}
             }
@@ -535,7 +583,7 @@ mod tests {
         let all: Vec<usize> = (0..items.len()).collect();
         let rows: Vec<Row> = layout(&items, &all, Some(&HashSet::new())).into_iter().map(|(r, _)| r).collect();
         assert_eq!(rows, [Row::Item(0), Row::Item(1), Row::Item(2), Row::More { parent: 0, hidden: 4 }]);
-        assert_eq!(layout(&items, &all, Some(&HashSet::from([0]))).len(), items.len());
+        assert_eq!(layout(&items, &all, Some(&HashSet::from(["t1".into()]))).len(), items.len());
     }
 
     #[test]
@@ -554,6 +602,25 @@ mod tests {
             "  \u{2514}\u{2500} \x1b[2m3 more\x1b[22m",
         ];
         assert_eq!(shown, want, "with the parent that leads to it");
+    }
+
+    #[test]
+    fn a_change_keeps_the_order_and_the_cursor_on_its_row() {
+        let kid = |value: &str, needs_you| Item { needs_you, ..item(value, "", Some("t1")) };
+        let before = [item("t1", "", None), kid("t2", false), kid("t3", false), kid("t4", true), kid("t5", false)];
+        // t4 no longer needs you, and new ones came: sorted first, they go last.
+        let mut now = [kid("t6", false), item("t7", "", None), kid("t4", false)].to_vec();
+        now.extend([kid("t2", false), kid("t3", false), item("t1", "", None), kid("t5", false)]);
+        settle(&mut now, &before);
+        let values: Vec<&str> = now.iter().map(|i| i.value.as_str()).collect();
+        assert_eq!(values, ["t1", "t2", "t3", "t4", "t5", "t6", "t7"]);
+
+        let mut open = HashSet::new();
+        let mut row = |value: &str, more| find(&now, "", &mut open, &(more, value.into()));
+        assert_eq!(row("t1", true), Some(3), "the fold is still there");
+        assert_eq!(row("t9", false), None, "gone");
+        assert_eq!(row("t4", false), Some(3), "its fold opens rather than swallow the cursor");
+        assert_eq!(row("t1", true), Some(0), "nothing folded any more: the parent");
     }
 
     #[test]

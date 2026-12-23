@@ -900,7 +900,7 @@ fn mirror_event(core: &Core, m: &Machine, p: Value) {
 }
 
 /// An event's change, applied to a terminal record (see schema/README.md).
-fn apply(record: &mut Value, kind: &str, data: &Value) {
+pub(crate) fn apply(record: &mut Value, kind: &str, data: &Value) {
     let set = |record: &mut Value, keys: &[&str]| keys.iter().for_each(|k| record[*k] = data[*k].clone());
     match kind {
         "finished" | "lost" => {

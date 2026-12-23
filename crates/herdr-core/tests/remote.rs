@@ -686,6 +686,22 @@ fn the_picker_starts_a_shell_on_another_machine() {
 }
 
 #[test]
+fn an_open_picker_follows_terminals_on_another_machine() {
+    let (_rohan, s) = with_rohan();
+    let asks = r"read x; printf '\033]7501;state=blocked:kind=question\033\\'; sleep 100";
+    let far = run(&s, &["--on", "rohan", "--name", "far", "sh", "-c", asks]);
+    let outer = run(&s, &[&s.bin.display().to_string(), "attach"]);
+    let mut v = Viewer::attach(&s, &outer, 100, 30, json!({}));
+    v.shows("rohan/t1");
+    s.json(&["send", &far, "go"]);
+    v.shows("blocked  question");
+    s.json(&["kill", &far]);
+    v.until("it ended", |v| v.text().lines().any(|l| l.contains("rohan/t1") && !l.contains("blocked")));
+    s.json(&["rm", &far]);
+    v.until("it is gone", |v| !v.text().contains("rohan/t1"));
+}
+
+#[test]
 fn a_shell_or_a_shell_line_there_uses_that_machines_own_shell() {
     let mut rohan = Session::new();
     let shell = rohan.root.join("rohans-shell");
