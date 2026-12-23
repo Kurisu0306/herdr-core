@@ -22,7 +22,7 @@ Two things changed when hc-tui moved in:
 - The three crates keep hc-tui's formatting (`rustfmt.toml` in each crate).
 
 `hc-tui --version` prints the hc-tui version this tree is based on and the fork release, as in
-`hc-tui 0.1.27 (fork-0.1.27-1)`. The fork release is the `crates/hc-tui/FORK_VERSION` file.
+`hc-tui 0.1.27 (fork-0.1.27-2)`. The fork release is the `crates/hc-tui/FORK_VERSION` file.
 
 ## What this fork adds to hc-tui
 
