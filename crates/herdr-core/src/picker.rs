@@ -5,9 +5,8 @@ use std::collections::HashSet;
 
 use crate::attach::{RawMode, out, read_stdin, window_size};
 
-/// A parent with more children than this shows the first `FOLD_KEEP` and a
-/// "N more" row until opened or searched.
-const FOLD: usize = 3;
+/// A parent with many children shows the first of them, any that need you, and
+/// a "N more" row for the rest until opened or searched.
 const FOLD_KEEP: usize = 2;
 
 #[derive(Clone, Default)]
@@ -29,6 +28,8 @@ pub struct Item {
     pub search: Vec<String>,
     /// Starts something new: a search prefers what is already there.
     pub fresh: bool,
+    /// Waits for you, like a blocked agent: folding never hides it.
+    pub needs_you: bool,
 }
 
 #[derive(PartialEq, Debug)]
@@ -51,8 +52,12 @@ fn layout(items: &[Item], shown: &[usize], fold: Option<&HashSet<usize>>) -> Vec
     fn count(k: usize, kids: &dyn Fn(usize) -> Vec<usize>) -> usize {
         1 + kids(k).into_iter().map(|c| count(c, kids)).sum::<usize>()
     }
+    fn needs_you(k: usize, items: &[Item], kids: &dyn Fn(usize) -> Vec<usize>) -> bool {
+        items[k].needs_you || kids(k).into_iter().any(|c| needs_you(c, items, kids))
+    }
     fn walk(
         i: usize,
+        items: &[Item],
         own: String,
         below: String,
         kids: &dyn Fn(usize) -> Vec<usize>,
@@ -61,17 +66,23 @@ fn layout(items: &[Item], shown: &[usize], fold: Option<&HashSet<usize>>) -> Vec
     ) {
         out.push((Row::Item(i), own));
         let kids_here = kids(i);
-        let keep = match fold {
-            Some(open) if kids_here.len() > FOLD && !open.contains(&i) => FOLD_KEEP,
-            _ => kids_here.len(),
-        };
-        for (n, &k) in kids_here[..keep].iter().enumerate() {
-            let last = n + 1 == kids_here.len();
-            let (own, next) = if last { ("\u{2514}\u{2500} ", "   ") } else { ("\u{251c}\u{2500} ", "\u{2502}  ") };
-            walk(k, format!("{below}{own}"), format!("{below}{next}"), kids, fold, out);
+        let (mut shown, mut rest) = (kids_here.clone(), Vec::new());
+        if fold.is_some_and(|open| !open.contains(&i)) {
+            let keep = |(n, k): &(usize, usize)| *n < FOLD_KEEP || needs_you(*k, items, kids);
+            let (kept, folded): (Vec<_>, Vec<_>) = kids_here.into_iter().enumerate().partition(keep);
+            // A row that says "1 more" is no shorter than the one it hides.
+            if folded.len() > 1 {
+                shown = kept.into_iter().map(|(_, k)| k).collect();
+                rest = folded.into_iter().map(|(_, k)| k).collect();
+            }
         }
-        if keep < kids_here.len() {
-            let hidden = kids_here[keep..].iter().map(|&k| count(k, kids)).sum();
+        for (n, &k) in shown.iter().enumerate() {
+            let last = n + 1 == shown.len() && rest.is_empty();
+            let (own, next) = if last { ("\u{2514}\u{2500} ", "   ") } else { ("\u{251c}\u{2500} ", "\u{2502}  ") };
+            walk(k, items, format!("{below}{own}"), format!("{below}{next}"), kids, fold, out);
+        }
+        if !rest.is_empty() {
+            let hidden = rest.iter().map(|&k| count(k, kids)).sum();
             out.push((Row::More { parent: i, hidden }, format!("{below}\u{2514}\u{2500} ")));
         }
     }
@@ -79,7 +90,7 @@ fn layout(items: &[Item], shown: &[usize], fold: Option<&HashSet<usize>>) -> Vec
     for &i in shown {
         let root = items[i].parent.as_deref().is_none_or(|p| !shown.iter().any(|&s| items[s].value == p));
         if root {
-            walk(i, String::new(), String::new(), &kids, fold, &mut out);
+            walk(i, items, String::new(), String::new(), &kids, fold, &mut out);
         }
     }
     out
@@ -444,6 +455,24 @@ mod tests {
         let rows: Vec<Row> = layout(&items, &all, Some(&HashSet::new())).into_iter().map(|(r, _)| r).collect();
         assert_eq!(rows, [Row::Item(0), Row::Item(1), Row::Item(2), Row::More { parent: 0, hidden: 4 }]);
         assert_eq!(layout(&items, &all, Some(&HashSet::from([0]))).len(), items.len());
+    }
+
+    #[test]
+    fn folding_never_hides_what_needs_you() {
+        let mut items = vec![item("t1", "", None)];
+        items.extend((2..=7).map(|n| item(&format!("t{n}"), "", Some("t1"))));
+        items.push(Item { needs_you: true, ..item("t8", "", Some("t6")) });
+        let all: Vec<usize> = (0..items.len()).collect();
+        let shown = draw(&items, &layout(&items, &all, Some(&HashSet::new())), 80);
+        let want = [
+            "o t1",
+            "o \u{251c}\u{2500} t2",
+            "o \u{251c}\u{2500} t3",
+            "o \u{251c}\u{2500} t6",
+            "o \u{2502}  \u{2514}\u{2500} t8",
+            "  \u{2514}\u{2500} \x1b[2m3 more\x1b[22m",
+        ];
+        assert_eq!(shown, want, "with the parent that leads to it");
     }
 
     #[test]

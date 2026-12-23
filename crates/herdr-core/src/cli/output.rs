@@ -136,6 +136,7 @@ pub(super) fn items(terminals: &[Value], header: bool) -> Vec<picker::Item> {
             short,
             tail: format!("\x1b[2m{word}\x1b[22m"),
             parent: t["parent"].as_str().map(Into::into),
+            needs_you: matches!(word.as_str(), "blocked" | "error"),
             search: [address.into()].into_iter().chain(row).chain([word]).collect(),
             fresh: false,
         }
