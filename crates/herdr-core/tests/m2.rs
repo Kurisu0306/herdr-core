@@ -812,6 +812,8 @@ fn a_search_in_the_picker_chooses_the_match_not_its_parent_or_a_new_shell() {
 #[test]
 fn an_open_picker_follows_what_happens_and_keeps_the_cursor_on_its_row() {
     let s = Session::new();
+    // Something changes all the time: a key must never get lost to that.
+    run(&s, &["--name", "busy", "sh", "-c", r"while :; do printf '\033]2;%s\007' $((i=i+1)); sleep 0.01; done"]);
     // Blocked with a message ("Apply 3 changes?"), then gone.
     let ask =
         r"read x; printf '\033]7501;state=blocked:kind=permission:msg=QXBwbHkgMyBjaGFuZ2VzPw==\033\\'; read x; exit 3";
@@ -820,10 +822,15 @@ fn an_open_picker_follows_what_happens_and_keeps_the_cursor_on_its_row() {
     let bin = s.bin.display().to_string();
     let picker = run(&s, &[&bin, "attach"]);
     let mut v = Viewer::attach(&s, &picker, 80, 24, json!({}));
-    // Newest first: the picker itself, calm, ask.
+    // Newest first: the picker itself, calm, ask, busy.
     v.shows("ask");
-    v.typed(b"\x1b[B");
-    v.until("the cursor on calm", |v| cursor_row(v).contains("calm"));
+    for (key, row) in
+        [(b"\x1b[B", "calm"), (b"\x1b[B", "ask"), (b"\x1b[B", "busy"), (b"\x1b[A", "ask"), (b"\x1b[A", "calm")]
+    {
+        std::thread::sleep(Duration::from_millis(50)); // something has changed by then
+        v.typed(key);
+        v.until(&format!("the cursor on {row}"), |v| cursor_row(v).contains(row));
+    }
 
     s.json(&["send", &ask, "go"]);
     v.shows("blocked  Apply 3 changes?");

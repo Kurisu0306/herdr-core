@@ -428,6 +428,11 @@ fn screen(
     s
 }
 
+/// The rows on show: all with `open` folds, or what `query` finds.
+fn listed(items: &[Item], query: &str, open: &HashSet<String>) -> Vec<(Row, String)> {
+    layout(items, &visible(items, query), query.is_empty().then_some(open))
+}
+
 /// What a row is, whatever order the items are in: the item's value, or its
 /// parent's for the children folded under it.
 fn key(items: &[Item], row: &Row) -> (bool, String) {
@@ -447,9 +452,7 @@ fn settle(items: &mut [Item], before: &[Item]) {
 /// open instead. None: it is gone.
 fn find(items: &[Item], query: &str, open: &mut HashSet<String>, was: &(bool, String)) -> Option<usize> {
     let at = |open: &HashSet<String>, want: &(bool, String)| {
-        layout(items, &visible(items, query), query.is_empty().then_some(open))
-            .iter()
-            .position(|(row, _)| key(items, row) == *want)
+        listed(items, query, open).iter().position(|(row, _)| key(items, row) == *want)
     };
     let item = (false, was.1.clone());
     at(open, was).or_else(|| at(open, &item)).or_else(|| {
@@ -473,13 +476,14 @@ pub fn pick(title: &str, mut orders: Vec<Order>, mut news: impl FnMut() -> Optio
     out(b"\x1b[?1049h\x1b[?25l");
     let (mut query, mut selected, mut top, mut carry) = (String::new(), 0usize, 0usize, Vec::new());
     let (mut open, mut drawn) = (HashSet::new(), String::new());
-    // The row under the cursor, to find it again when the items change.
-    let mut cursor = None;
     let chosen = loop {
         if let Some(mut new) = news() {
-            settle(&mut new[sort].1, &orders[sort].1);
+            // Where the cursor is now: a key may have moved it since the last drawing.
+            let (items, rows) = (&orders[sort].1, listed(&orders[sort].1, &query, &open));
+            let was = rows.get(selected.min(rows.len().saturating_sub(1))).map(|(row, _)| key(items, row));
+            settle(&mut new[sort].1, items);
             orders = new;
-            if let Some(at) = cursor.and_then(|was| find(&orders[sort].1, &query, &mut open, &was)) {
+            if let Some(at) = was.and_then(|was| find(&orders[sort].1, &query, &mut open, &was)) {
                 selected = at;
             }
         }
@@ -487,7 +491,6 @@ pub fn pick(title: &str, mut orders: Vec<Order>, mut news: impl FnMut() -> Optio
         let shown = visible(items, &query);
         let rows = layout(items, &shown, query.is_empty().then_some(&open));
         selected = selected.min(rows.len().saturating_sub(1));
-        cursor = rows.get(selected).map(|(row, _)| key(items, row));
         let size = window_size();
         let height = (size.1 as usize).saturating_sub(4).max(1);
         top = top.min(selected).max((selected + 1).saturating_sub(height));
@@ -508,7 +511,7 @@ pub fn pick(title: &str, mut orders: Vec<Order>, mut news: impl FnMut() -> Optio
                 // Whatever was typed in the same read filters first.
                 Key::Enter => {
                     let items = &orders[sort].1;
-                    let rows = layout(items, &visible(items, &query), query.is_empty().then_some(&open));
+                    let rows = listed(items, &query, &open);
                     match rows.get(selected.min(rows.len().saturating_sub(1))) {
                         Some((Row::Item(i), _)) => leave = Some(Some(items[*i].value.clone())),
                         Some((Row::More { parent, .. }, _)) => {
