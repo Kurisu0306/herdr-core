@@ -322,7 +322,10 @@ fn screen(
         let line = clip(line, cols.saturating_sub(2));
         if i == selected {
             let pad = cols.saturating_sub(width(&line) + 2);
-            s.push_str(&format!("\x1b[48;5;237m\x1b[36m\u{203a}\x1b[39m {line}{}\x1b[0m\r\n", " ".repeat(pad)));
+            // The bar is dark on every theme, so its text is light on every theme.
+            let bar =
+                format!("\x1b[36m\u{203a}\x1b[39m {line}{}", " ".repeat(pad)).replace("\x1b[39m", "\x1b[38;5;252m");
+            s.push_str(&format!("\x1b[48;5;237;38;5;252m{bar}\x1b[0m\r\n"));
         } else {
             s.push_str(&format!("  {line}\r\n"));
         }
@@ -465,6 +468,17 @@ mod tests {
             }
             assert!(rows[5].trim().is_empty() && rows[7].contains("move"), "{cols}\n{}", rows.join("\n"));
         }
+    }
+
+    #[test]
+    fn the_selected_row_brings_its_own_text_color() {
+        // The terminal's own is dark on a light theme, and so is the bar.
+        let lines = ["\x1b[33mo\x1b[39m t1  docs".to_string()];
+        let s = screen((40, 8), "herdr-core", "", "recent  1/1", &lines, 0, 0);
+        let bar = &s[s.find("\x1b[48;5;237").expect("a selection bar")..];
+        let bar = &bar[..bar.find("\x1b[0m").unwrap()];
+        assert!(bar.starts_with("\x1b[48;5;237;38;5;252m") && !bar.contains("\x1b[39m"), "{bar:?}");
+        assert!(bar.contains("\x1b[33mo"), "the status dot keeps its color: {bar:?}");
     }
 
     #[test]
