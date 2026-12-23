@@ -6,103 +6,75 @@ fn parsed(args: &[&str]) -> Cmd {
 }
 
 #[test]
-fn home_output_shows_member_names_access_online_and_linger_warning() {
-    let list = json!({"members": [
-        {"name": "boat", "core": {"id": "boat"}, "online": true},
-        {"name": "phone", "core": null, "online": false},
-        {"name": "sandbox", "core": {"id": "sandbox"}, "online": false,
-         "policy": {"inbound": {"selected": ["hex"]}, "expires_at": 100, "outbound_off": true},
-         "inbound_names": ["boat"]}
-    ]});
-    let shown = home_output(&list, true, None);
-    assert!(
-        shown.contains("boat")
-            && shown.contains("(core)")
-            && shown.contains("online")
-            && shown.contains("in: everyone, out: on"),
-        "{shown}"
-    );
-    assert!(shown.contains("phone") && shown.contains("(client)") && shown.contains("offline"), "{shown}");
-    assert!(
-        shown.contains("sandbox") && shown.contains("(sandbox)") && shown.contains("in: boat, out: off"),
-        "{shown}"
-    );
-    let access_nobody = json!({"member": {"name": "sandbox"}, "policy": {"inbound": "nobody", "outbound_off": true}});
-    assert_eq!(
-        home_output(&access_nobody, true, None),
-        "sandbox can receive connections from nobody. Outbound access is off (parent-terminal reports only)."
-    );
-    let access_names = home_output(
-        &json!({
-            "member": {"name": "box"},
-            "policy": {"inbound": {"selected": ["0000000000000000000000000000000000000000000000000000000000000000"]}, "outbound_off": true},
-            "inbound_names": ["desk", "phone"],
-        }),
-        true,
-        None,
-    );
-    assert_eq!(
-        access_names,
-        "box can receive connections from desk, phone. Outbound access is off (parent-terminal reports only)."
-    );
-    let init = home_output(
-        &json!({
-            "listening": "1.2.3.4:8443",
-            "keeps_running_after_logout": false,
-            "logout_linger_user": "alice",
-        }),
-        true,
-        None,
-    );
-    assert!(init.contains("warning:") && init.contains("sudo loginctl enable-linger -- alice"), "{init}");
-    let host = "my-home";
-    let invite_val = json!({"token": "herdr-home/0:abc", "expires_in_secs": 600, "ssh_host": host});
-    let piped = home_output(&invite_val, true, None);
-    assert!(
-        piped.contains("Run 'hc join'")
-            && piped.contains("  herdr-home/0:abc")
-            && !piped.contains("hc join herdr-home/0:abc")
-            && piped.contains(&format!("hc join {host}")),
-        "{piped}"
-    );
+fn network_cli_formats_invites_qr_and_status_and_parses_subcommands() {
+    let invite_val = json!({
+        "id": "deadbeef",
+        "token": "herdr-invite/1:abc",
+        "admin": true,
+        "expires_at": (crate::runtime::now_ms() / 1000) + 600,
+    });
+    let piped = format_invite_created(&invite_val, None);
+    assert!(piped.contains("Run 'hc join'") && piped.contains("  herdr-invite/1:abc"), "{piped}");
     assert!(!piped.contains('▀') && !piped.contains('▄') && !piped.contains('█'), "piped invite must not draw QR");
-    let tty = home_output(&invite_val, true, Some((100, 50)));
-    assert!(
-        tty.contains("Run 'hc join'") && tty.contains("  herdr-home/0:abc") && tty.contains(&format!("hc join {host}"))
-    );
+
+    let tty = format_invite_created(&invite_val, Some((100, 50)));
+    assert!(tty.contains("  herdr-invite/1:abc"));
     assert!(tty.contains('▀') || tty.contains('▄') || tty.contains('█'), "tty invite must include QR");
-    let small = home_output(&invite_val, true, Some((20, 10)));
-    assert!(small.contains("  herdr-home/0:abc"), "small tty must still print the invite code: {small}");
-    assert!(small.contains("make the window bigger to scan"), "{small}");
-    assert!(!small.contains('▀') && !small.contains('▄') && !small.contains('█'), "small tty must omit broken QR");
-    let temp_invite = home_output(&invite_val, false, Some((100, 50)));
-    assert!(temp_invite.contains("  herdr-home/0:abc") && !temp_invite.contains("Or over SSH"));
-    assert!(temp_invite.contains('▀') || temp_invite.contains('▄') || temp_invite.contains('█'));
 
-    assert_eq!(home_output(&json!({"invites": []}), true, None), "No pending invitations.");
-    let inv_list = home_output(
-        &json!({"invites": [{"id": "deadbeef", "expires_in_secs": 500, "temp": true, "ttl": 1800, "inbound": "nobody"}]}),
-        true,
-        None,
-    );
+    let small = format_invite_created(&invite_val, Some((20, 10)));
+    assert!(small.contains("  herdr-invite/1:abc") && small.contains("make the window bigger to scan"), "{small}");
+    assert!(!small.contains('▀') && !small.contains('▄') && !small.contains('█'));
+
+    let mut warned = invite_val;
+    warned["admin"] = false.into();
+    warned["os_warning"] = "warning: shares OS account".into();
+    assert!(format_invite_created(&warned, None).contains("warning: shares OS account"));
+
+    assert_eq!(format_invite_list(&json!({"invites": []})), "No pending invitations.");
+    let list = format_invite_list(&json!({"invites": [{
+        "id": "deadbeef",
+        "admin": false,
+        "inbound": "nobody",
+        "outbound": "everyone",
+        "invite_expires_at": (crate::runtime::now_ms() / 1000) + 300,
+    }]}));
+    assert!(list.contains("deadbeef") && list.contains("member") && list.contains("in: nobody"), "{list}");
+
+    let cancel = format_invite_cancel(&json!({"cancelled": 2, "note": "vouchers expire in 10m"}));
     assert!(
-        inv_list.contains("deadbeef") && inv_list.contains("sandbox (1800s)") && inv_list.contains("in: nobody"),
-        "{inv_list}"
+        cancel.contains("Cancelled 2 pending invitations.") && cancel.contains("vouchers expire in 10m"),
+        "{cancel}"
     );
-    assert_eq!(home_output(&json!({"cancelled": 2}), true, None), "Cancelled 2 pending invitations.");
 
-    let qr = render_qr("herdr-home/0:abc").unwrap();
+    let not_joined = format_network_status(&json!({"joined": false}));
+    assert!(not_joined.contains("Not joined"), "{not_joined}");
+
+    let qr = render_qr("herdr-invite/1:abc").unwrap();
     let lines: Vec<_> = qr.text.lines().collect();
     assert_eq!(qr.rows, lines.len());
-    // 2-module quiet zone: top half-block line is all light spaces inside black-on-white ANSI.
     let top = lines[0].strip_prefix("\x1b[30;107m").unwrap().strip_suffix("\x1b[0m").unwrap();
     assert_eq!(top.chars().count(), qr.cols);
     assert!(top.chars().all(|c| c == ' '));
     assert!(lines[1].contains('█') || lines[1].contains('▀') || lines[1].contains('▄'));
-    assert!(lines.iter().all(|l| {
-        let inner = l.strip_prefix("\x1b[30;107m").unwrap().strip_suffix("\x1b[0m").unwrap();
-        inner.chars().count() == qr.cols
-    }));
+
+    // Verify key network CLI flags parse cleanly.
+    let Cmd::Invite(inv) = parsed(&["invite", "--cancel"]) else { panic!() };
+    assert_eq!(inv.cancel.as_deref(), Some(""));
+    let Cmd::Invite(inv) = parsed(&["invite", "--cancel", "dead"]) else { panic!() };
+    assert_eq!(inv.cancel.as_deref(), Some("dead"));
+    let Cmd::Machine { action: MachineCmd::Access(acc) } =
+        parsed(&["machine", "access", "box", "--admin", "off", "--outbound", "off", "--extend", "2h"])
+    else {
+        panic!()
+    };
+    assert_eq!(
+        (acc.machine.as_str(), acc.admin, acc.outbound.as_deref(), acc.extend.as_deref()),
+        ("box", Some(false), Some("off"), Some("2h"))
+    );
+    let Cmd::Machine { action: MachineCmd::Block(blk) } = parsed(&["machine", "block", "box", "--off"]) else {
+        panic!()
+    };
+    assert_eq!((blk.machine.as_str(), blk.off), ("box", true));
 }
 
 #[test]
@@ -141,6 +113,7 @@ fn rows_say_where_a_terminal_lives_else_its_folder_and_no_other_labels() {
         let mut t = serde_json::json!({"address": "t1", "argv": ["pi"], "cwd": "/a/bliss", "state": "live"});
         t.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
         let item = items(&[t], false).remove(0);
+        assert!(item.search.contains(&"pi".into()) && item.search.iter().any(|f| item.short.ends_with(f.as_str())));
         (picker::plain(&item.rest), item.short)
     };
     let labels = serde_json::json!({"where": "herdr-core / review", "herdr.tab": "tab3", "ws": "x9"});
@@ -154,6 +127,41 @@ fn rows_say_where_a_terminal_lives_else_its_folder_and_no_other_labels() {
         "{rest}"
     );
     assert_eq!(t(serde_json::json!({"labels": {"ws": "x9"}})).1, "pi \u{b7} bliss");
+}
+
+#[test]
+fn a_status_has_the_color_of_its_dot_and_says_how_long() {
+    let row = |state: &str, ago_ms: u64| {
+        let since = crate::runtime::now_ms() - ago_ms;
+        let t =
+            json!({"address": "t1", "argv": ["pi"], "state": "live", "status": {"state": state}, "status_ms": since});
+        items(&[t], false).remove(0)
+    };
+    for (state, color) in [("working", "33"), ("blocked", "31"), ("error", "31"), ("done", "32")] {
+        let item = row(state, 0);
+        let word = format!("\x1b[{color}m{state}\x1b[");
+        assert!(item.mark.starts_with(&format!("\x1b[{color}m\u{25cf}")), "{state}: {:?}", item.mark);
+        assert!(item.rest.contains(&word) && item.tail.starts_with(&word), "{state}: {:?}", item.rest);
+    }
+    let since = |secs: u64| row("blocked", secs * 1000 + 500).since;
+    assert_eq!([since(59), since(200), since(7200), since(3 * 86400)], ["", "3m", "2h", "3d"]);
+    assert_eq!(items(&[json!({"address": "t1", "state": "live"})], false)[0].since, "", "nothing reported");
+}
+
+#[test]
+fn a_stuck_row_says_why() {
+    let note = |status: Value, records: Value| {
+        let t = json!({"address": "t1", "argv": ["pi"], "state": "live", "status": status, "records": records});
+        items(&[t], false).remove(0).note
+    };
+    let asks = json!({"state": "blocked", "kind": "permission", "msg": "Apply?"});
+    assert_eq!(note(asks.clone(), json!({})), "Apply?");
+    let t = json!({"address": "t1", "name": "ship", "state": "live", "status": asks, "labels": {"where": "web"}});
+    assert_eq!(items(&[t], false)[0].short, "ship", "a narrow screen has room for why, not for where");
+    assert_eq!(note(json!({"state": "blocked", "kind": "question"}), json!({})), "question");
+    assert_eq!(note(json!({"state": "error", "msg": "boom"}), json!({})), "boom");
+    assert_eq!(note(Value::Null, json!({"startup": asks})), "Apply?", "a dialog before the main report");
+    assert_eq!(note(json!({"state": "working", "msg": "tests"}), json!({})), "", "only what needs you");
 }
 
 #[test]

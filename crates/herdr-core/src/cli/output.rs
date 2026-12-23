@@ -2,25 +2,47 @@
 
 use super::*;
 
-/// The program's own status word, else live or how it ended, and its dot.
-pub(super) fn status(t: &Value) -> (String, &'static str) {
-    const HOLLOW: &str = "\x1b[2m\u{25cb}\x1b[22m";
+/// The program's own status word (else live or how it ended), its dot, and the
+/// color of both.
+pub(super) fn status(t: &Value) -> (String, char, &'static str) {
+    const DOT: char = '\u{25cf}';
+    const HOLLOW: char = '\u{25cb}';
     if t["state"] != "live" {
         let word = match (t["exit_code"].as_i64(), t["signal"].as_i64()) {
             (Some(code), _) => format!("exit {code}"),
             (_, Some(sig)) => format!("signal {sig}"),
             _ => "ended".into(),
         };
-        return (word, HOLLOW);
+        return (word, HOLLOW, "2");
     }
-    let Some(word) = t["status"]["state"].as_str() else { return ("running".into(), HOLLOW) };
-    let dot = match word {
-        "working" => "\x1b[33m\u{25cf}\x1b[39m",
-        "blocked" | "error" => "\x1b[31m\u{25cf}\x1b[39m",
-        "done" => "\x1b[32m\u{25cf}\x1b[39m",
-        _ => "\u{25cf}",
+    let Some(word) = crate::status::event_state(t) else { return ("running".into(), HOLLOW, "2") };
+    let color = match word {
+        "working" => "33",
+        "blocked" | "error" => "31",
+        "done" => "32",
+        _ => "39",
     };
-    (word.into(), dot)
+    (word.into(), DOT, color)
+}
+
+fn paint(color: &str, text: impl std::fmt::Display) -> String {
+    format!("\x1b[{color}m{text}\x1b[{}m", if color == "2" { "22" } else { "39" })
+}
+
+/// How long ago, in its largest unit.
+fn ago(ms: u64) -> String {
+    match ms / 1000 {
+        s @ 0..60 => format!("{s}s"),
+        s @ 60..3600 => format!("{}m", s / 60),
+        s @ 3600..86400 => format!("{}h", s / 3600),
+        s => format!("{}d", s / 86400),
+    }
+}
+
+/// Why it is stuck, as its program says: its message, else what it waits for.
+fn why(t: &Value) -> Option<&str> {
+    let active = crate::status::event_active(t)?;
+    active["msg"].as_str().or(active["kind"].as_str())
 }
 
 /// Who runs in a terminal: the app it reports, else its program's name.
@@ -99,45 +121,59 @@ pub(super) fn items(terminals: &[Value], header: bool) -> Vec<picker::Item> {
         })
         .collect();
     let widths: Vec<usize> = (0..4)
-        .map(|c| match cells.iter().map(|row| row[c].chars().count()).max().unwrap_or(0) {
+        .map(|c| match cells.iter().map(|row| picker::width(&row[c])).max().unwrap_or(0) {
             0 => 0,
             w if header => w.max(TITLES[c].len()),
             w => w,
         })
         .collect();
-    // Template and folder are context: dimmed.
     let line = |row: &[String], dim: [bool; 4], last: &str| {
         let mut rest = String::new();
         for (c, cell) in row.iter().enumerate().filter(|(c, _)| widths[*c] > 0) {
-            let pad = " ".repeat(widths[c] - cell.chars().count());
+            let pad = " ".repeat(widths[c] - picker::width(cell));
             let (on, off) = if dim[c] { ("\x1b[2m", "\x1b[22m") } else { ("", "") };
             rest.push_str(&format!("{on}{cell}{off}{pad}  "));
         }
-        rest + &format!("\x1b[2m{last}\x1b[22m")
+        rest + last
     };
     // Only built with a header: the widths fit the titles only then.
     let title = (header && !terminals.is_empty()).then(|| picker::Item {
-        value: String::new(),
         mark: " ".into(),
-        head: String::new(),
-        rest: line(&TITLES.map(String::from), [true; 4], "STATUS"),
-        short: String::new(),
-        tail: "\x1b[2mSTATUS\x1b[22m".into(),
-        parent: None,
+        rest: line(&TITLES.map(String::from), [true; 4], &paint("2", "STATUS")),
+        tail: paint("2", "STATUS"),
+        ..Default::default()
     });
+    let now = crate::runtime::now_ms();
     let rows = terminals.iter().zip(cells).map(|(t, row)| {
-        let (word, dot) = status(t);
-        let place = place(t).unwrap_or_else(|| format!("{} \u{b7} {}", row[1], row[3]));
-        let short =
-            [row[0].as_str(), &place].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" \u{b7} ");
+        let (word, dot, color) = status(t);
+        // Under a minute it just happened: no seconds ticking all over the list.
+        let since = t["status_ms"].as_u64().filter(|_| t["state"] == "live" && dot == '\u{25cf}');
+        let since = since.map(|ms| now.saturating_sub(ms)).filter(|ms| *ms >= 60_000);
+        let stuck = matches!(word.as_str(), "blocked" | "error");
+        let note = why(t).filter(|_| stuck).unwrap_or_default();
+        // Short of room, why it is stuck matters more than where.
+        let (name, place) = match place(t) {
+            _ if !note.is_empty() => ([&row[0], &row[1]].into_iter().find(|s| !s.is_empty()), None),
+            Some(place) => (Some(&row[0]), Some(place)),
+            None => (Some(&row[0]), Some(format!("{} \u{b7} {}", row[1], row[3]))),
+        };
+        let short = name.into_iter().chain(&place).filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>();
+        let short = short.join(" \u{b7} ");
+        let address = t["address"].as_str().unwrap_or("?");
         picker::Item {
             value: t["address"].as_str().unwrap_or_default().into(),
-            mark: dot.into(),
-            head: t["address"].as_str().unwrap_or("?").into(),
-            rest: line(&row, [false, false, true, false], &word),
+            mark: paint(color, dot),
+            head: paint("2", address),
+            // What it is called and where stand out, the rest is context.
+            rest: line(&row, [false, !row[0].is_empty(), true, false], &paint(color, &word)),
             short,
-            tail: format!("\x1b[2m{word}\x1b[22m"),
+            tail: paint(color, &word),
+            since: since.map(ago).unwrap_or_default(),
             parent: t["parent"].as_str().map(Into::into),
+            note: note.into(),
+            needs_you: stuck,
+            search: [address.into()].into_iter().chain(row).chain([word]).collect(),
+            fresh: false,
         }
     });
     title.into_iter().chain(rows).collect()
@@ -148,7 +184,7 @@ pub(super) fn short(t: &Value) -> Value {
     let keep = ["address", "name", "template", "parent", "state", "turn", "exit_code", "signal", "reason", "cwd"];
     let mut out: serde_json::Map<String, Value> =
         keep.iter().filter_map(|k| t.get(*k).filter(|v| !v.is_null()).map(|v| (k.to_string(), v.clone()))).collect();
-    if let Some(word) = t["status"]["state"].as_str() {
+    if let Some(word) = crate::status::event_state(t) {
         out.insert("status".into(), word.into());
     }
     // What and where, as a person's ls shows them: agents find each other this way.
@@ -189,7 +225,7 @@ pub(super) fn describe_wait(r: &Value) -> String {
 
 pub(super) fn summary(t: &Value) -> String {
     match t["state"].as_str() {
-        Some("live") => match t["status"]["state"].as_str() {
+        Some("live") => match crate::status::event_state(t) {
             Some(word) => format!("live, {word} (turn {})", t["turn"]),
             None => "live".into(),
         },
@@ -233,14 +269,7 @@ pub(super) fn table(r: &Value) -> String {
 
 /// How a machine's line is: "connected", "unreachable since 14:02 (why)", ...
 pub(super) fn line_state(m: &Value) -> String {
-    let since = m["since_ms"].as_u64().map(|ms| {
-        let ago = crate::runtime::now_ms().saturating_sub(ms) / 1000;
-        match ago {
-            0..60 => format!(" for {ago}s"),
-            60..3600 => format!(" for {}m", ago / 60),
-            _ => format!(" for {}h", ago / 3600),
-        }
-    });
+    let since = m["since_ms"].as_u64().map(|ms| format!(" for {}", ago(crate::runtime::now_ms().saturating_sub(ms))));
     let why = m["why"].as_str().map(|w| format!(" ({w})")).unwrap_or_default();
     match m["state"].as_str() {
         Some("needs_login") => {
@@ -252,7 +281,7 @@ pub(super) fn line_state(m: &Value) -> String {
             )
         }
         Some("needs_update") => {
-            let hint = crate::machines::update_hint(m["name"].as_str().unwrap_or("?"), m["home"] == true);
+            let hint = crate::machines::update_hint(m["name"].as_str().unwrap_or("?"), m["network"] == true);
             format!("needs an hc update: {hint}")
         }
         Some(state) => format!("{state}{}{why}", since.unwrap_or_default()),
@@ -348,198 +377,4 @@ pub(super) fn render_qr(data: &str) -> Option<RenderedQr> {
     }
     let rows = lines.len();
     Some(RenderedQr { text: lines.join("\n"), cols: total, rows })
-}
-
-fn format_inbound(policy: &Value, inbound_names: Option<&Value>) -> String {
-    let inbound = &policy["inbound"];
-    if let Some(word) = inbound.as_str() {
-        return word.into();
-    }
-    if let Some(selected) = inbound_names.and_then(Value::as_array).or_else(|| inbound["selected"].as_array()) {
-        let names: Vec<&str> = selected.iter().filter_map(Value::as_str).collect();
-        return if names.is_empty() { "nobody".into() } else { names.join(", ") };
-    }
-    "everyone".into()
-}
-
-pub(super) fn home_output(value: &Value, show_ssh_invite: bool, tty_size: Option<(u16, u16)>) -> String {
-    if let Some(added) = value["added"].as_str() {
-        let key = value["key"].as_str().unwrap_or("");
-        let short = &key[..key.len().min(8)];
-        return if value["temp"] == true {
-            let remaining = value["expires_at"]
-                .as_u64()
-                .map(|exp| exp.saturating_sub(crate::runtime::now_ms() / 1000))
-                .or_else(|| value["ttl"].as_u64())
-                .unwrap_or(0);
-            format!("Added sandbox {added} to Home (key {short}, expires in {remaining}s).")
-        } else if value["outbound_off"] == true {
-            format!("Added {added} to Home (key {short}, outbound off).")
-        } else {
-            format!("Added {added} to Home (key {short}).")
-        };
-    }
-    if let Some(invites) = value["invites"].as_array() {
-        if invites.is_empty() {
-            return "No pending invitations.".into();
-        }
-        return invites
-            .iter()
-            .map(|inv| {
-                let id = inv["id"].as_str().unwrap_or("?");
-                let secs = inv["expires_in_secs"].as_u64().unwrap_or(0);
-                let kind = if inv["temp"] == true {
-                    format!("sandbox ({}s)", inv["ttl"].as_u64().unwrap_or(0))
-                } else if inv["outbound_off"] == true {
-                    "member (out: off)".into()
-                } else {
-                    "member".into()
-                };
-                let inbound = format_inbound(&json!({"inbound": inv["inbound"]}), inv.get("inbound_names"));
-                format!("{id}  {kind:<18} in: {inbound}  expires in {secs}s")
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-    }
-    if let Some(cancelled) = value["cancelled"].as_u64() {
-        return match cancelled {
-            0 => "No pending invitations to cancel.".into(),
-            1 => "Cancelled 1 pending invitation.".into(),
-            n => format!("Cancelled {n} pending invitations."),
-        };
-    }
-    if let Some(token) = value["token"].as_str() {
-        let mut out = format!("Run 'hc join' on the other device and paste this code:\n  {token}");
-        if show_ssh_invite && value["ssh_host"].is_string() {
-            let host = value["ssh_host"].as_str().unwrap_or_default();
-            out.push_str(&format!("\n\nOr over SSH:\n  hc join {host}"));
-        }
-        if let Some((cols, rows)) = tty_size
-            && let Some(qr) = render_qr(token)
-        {
-            let need_rows = qr.rows + 1;
-            if usize::from(cols) >= qr.cols && usize::from(rows) >= need_rows {
-                out.push_str("\n\n");
-                out.push_str(&qr.text);
-            } else {
-                out.push_str(&format!(
-                    "\n\nTerminal is too small for the QR code (need at least {}x{}; make the window bigger to scan).",
-                    qr.cols, need_rows
-                ));
-            }
-        }
-        return out;
-    }
-    if let Some(address) = value["listening"].as_str() {
-        let mut human = if value["moved"] == true {
-            format!("Home moved to {address}. Devices that were offline may need a new invite.")
-        } else {
-            format!("Home is listening on {address}.")
-        };
-        if value["keeps_running_after_logout"] == false {
-            human.push_str(&format!(
-                "\nwarning: Home stops when your last login ends. To fix it, run this once: sudo loginctl enable-linger -- {}",
-                linger_user(value)
-            ));
-        }
-        return human;
-    }
-    if let Some(members) = value["members"].as_array() {
-        let mut out = if members.is_empty() {
-            "No devices are enrolled.".into()
-        } else {
-            members
-                .iter()
-                .map(|member| {
-                    let kind = if member["core"].is_null() {
-                        "client"
-                    } else if member["policy"]["expires_at"].is_number() {
-                        "sandbox"
-                    } else {
-                        "core"
-                    };
-                    let state = if member["online"] == true { "online" } else { "offline" };
-                    let inbound = format_inbound(&member["policy"], member.get("inbound_names"));
-                    let outbound = if member["policy"]["outbound_off"] == true { "off" } else { "on" };
-                    format!(
-                        "{:<16} {:<9} {:<7}  in: {inbound}, out: {outbound}",
-                        member["name"].as_str().unwrap_or_default(),
-                        format!("({kind})"),
-                        state,
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("\n")
-        };
-        if let Some(recent) = value["recent_joins"].as_array().filter(|list| !list.is_empty()) {
-            out.push_str("\n\nRecent joins:");
-            for entry in recent.iter().rev().take(5) {
-                let name = entry["name"].as_str().unwrap_or("?");
-                let kind = entry["kind"].as_str().unwrap_or("member");
-                let key = entry["key"].as_str().unwrap_or("");
-                let short = &key[..key.len().min(8)];
-                out.push_str(&format!("\n  {name:<16} ({kind})  {short}"));
-            }
-        }
-        if let Some(waiting) = value["waiting"].as_str() {
-            out = format!("Home is not listening yet ({waiting}).\n{out}");
-        }
-        return out;
-    }
-    if let Some(name) = value["member"]["name"].as_str() {
-        let outbound =
-            if value["policy"]["outbound_off"] == true { "off (parent-terminal reports only)" } else { "on" };
-        let inbound = format_inbound(&value["policy"], value.get("inbound_names"));
-        let mut out = format!("{name} can receive connections from {inbound}. Outbound access is {outbound}.");
-        if let Some(warning) = value["warning"].as_str().filter(|w| !w.is_empty()) {
-            out.push_str(&format!("\nWarning: {warning}"));
-        }
-        return out;
-    }
-    if let Some(blocked) = value["blocked"].as_bool() {
-        return if blocked { "Member blocked." } else { "Member unblocked." }.into();
-    }
-    if let Some(joined) = value["joined"].as_bool() {
-        if !joined {
-            return "Not joined to a Home.".into();
-        }
-        let name = value["name"].as_str().unwrap_or("?");
-        let address = value["address"].as_str().unwrap_or("?");
-        let control = value["control"].as_str().unwrap_or("offline");
-        let mut out = format!("Joined Home at {address} as {name} ({control}).");
-        if let Some(err) = value["control_error"].as_str() {
-            out.push_str(&format!("\nControl error: {err}"));
-        }
-        if let Some(blocked) = value["blocked"].as_array().filter(|list| !list.is_empty()) {
-            let names: Vec<&str> =
-                blocked.iter().filter_map(|m| m["name"].as_str().or_else(|| m["key"].as_str())).collect();
-            out.push_str(&format!("\nBlocked locally: {}", names.join(", ")));
-        }
-        if let Some(shadowed) = value["shadowed"].as_array().filter(|list| !list.is_empty()) {
-            for entry in shadowed {
-                let member = entry["member"].as_str().unwrap_or("?");
-                let machine = entry["machine"].as_str().unwrap_or("?");
-                out.push_str(&format!(
-                    "\nHome member {member} is hidden by SSH machine {machine}; run `hc machine rm {machine}` to switch to Home"
-                ));
-            }
-        }
-        return out;
-    }
-    if let Some(left) = value["left"].as_bool() {
-        if !left {
-            return "Not joined to a Home.".into();
-        }
-        if value["home_notified"] == false {
-            let member = value["name"].as_str().unwrap_or("<name>");
-            return format!(
-                "Left Home locally; local terminals are untouched. The Home could not be reached, so it still lists {member}; ask its owner to run `hc home rm {member}` before rejoining."
-            );
-        }
-        return "Left Home; local terminals are untouched.".into();
-    }
-    if value["stopped"] == true {
-        return "Home stopped.".into();
-    }
-    value.to_string()
 }

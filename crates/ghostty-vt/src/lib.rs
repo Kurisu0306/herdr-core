@@ -56,6 +56,7 @@ mod ffi {
     pub const DATA_ACTIVE_SCREEN: i32 = 6;
     pub const DATA_SCROLLBAR: i32 = 9;
     pub const DATA_TITLE: i32 = 12;
+    pub const DATA_PWD: i32 = 13;
     pub const DATA_COLOR_FOREGROUND_DEFAULT: i32 = 22;
     pub const DATA_COLOR_BACKGROUND_DEFAULT: i32 = 23;
     pub const DATA_COLOR_CURSOR_DEFAULT: i32 = 24;
@@ -256,6 +257,7 @@ mod ffi {
         pub fn ghostty_key_event_set_mods(ev: KeyEvent, mods: u16);
         pub fn ghostty_key_event_set_utf8(ev: KeyEvent, utf8: *const u8, len: usize);
         pub fn ghostty_key_event_set_unshifted_codepoint(ev: KeyEvent, cp: u32);
+        pub fn ghostty_unicode_grapheme_width(cps: *const u32, len: usize, width: *mut u8) -> usize;
         pub fn ghostty_mouse_encoder_new(alloc: *const c_void, out: *mut MouseEncoder) -> i32;
         pub fn ghostty_mouse_encoder_free(e: MouseEncoder);
         pub fn ghostty_mouse_encoder_setopt(e: MouseEncoder, opt: i32, value: *const c_void);
@@ -391,6 +393,19 @@ extern "C" fn on_device_attributes(_: ffi::Terminal, _: *mut c_void, out: *mut f
     true
 }
 
+/// How many cells `text` takes up, counted the way a [`Terminal`] lays it out.
+pub fn width(text: &str) -> usize {
+    let codepoints: Vec<u32> = text.chars().map(u32::from).collect();
+    let (mut rest, mut cells) = (&codepoints[..], 0);
+    while !rest.is_empty() {
+        let mut width = 0u8;
+        let read = unsafe { ffi::ghostty_unicode_grapheme_width(rest.as_ptr(), rest.len(), &mut width) };
+        rest = &rest[read..];
+        cells += usize::from(width);
+    }
+    cells
+}
+
 impl Terminal {
     pub fn new(cols: u16, rows: u16, scrollback_bytes: usize) -> Terminal {
         let mut raw = ptr::null_mut();
@@ -453,6 +468,14 @@ impl Terminal {
     /// Query replies and subscribed notifications since the last call, for the program's PTY.
     pub fn take_responses(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.hooks.responses)
+    }
+
+    /// Override a single reply only if it matches what the parser just emitted.
+    pub fn replace_response(&mut self, from: usize, expected: &[u8], replacement: &[u8]) {
+        if self.hooks.responses.get(from..) == Some(expected) {
+            self.hooks.responses.truncate(from);
+            self.hooks.responses.extend_from_slice(replacement);
+        }
     }
 
     /// Drops replies made after the first `keep` bytes (ones someone else gives).
@@ -637,6 +660,17 @@ impl Terminal {
             return String::new();
         }
         String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(s.ptr, s.len) }).into_owned()
+    }
+
+    /// The latest raw directory report from terminal output (e.g. OSC 7).
+    pub fn reported_pwd(&self) -> Option<&str> {
+        let mut s = ffi::Str { ptr: ptr::null(), len: 0 };
+        let rc = unsafe { ffi::ghostty_terminal_get(self.raw, ffi::DATA_PWD, (&raw mut s).cast()) };
+        if rc != ffi::SUCCESS || s.ptr.is_null() || s.len == 0 {
+            return None;
+        }
+        // Ghostty owns the string until the next mutation, which needs &mut self.
+        std::str::from_utf8(unsafe { std::slice::from_raw_parts(s.ptr, s.len) }).ok()
     }
 
     /// The active screen and its scrollback as plain text, soft wraps joined.
