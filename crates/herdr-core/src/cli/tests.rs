@@ -130,6 +130,25 @@ fn rows_say_where_a_terminal_lives_else_its_folder_and_no_other_labels() {
 }
 
 #[test]
+fn a_status_has_the_color_of_its_dot_and_says_how_long() {
+    let row = |state: &str, ago_ms: u64| {
+        let since = crate::runtime::now_ms() - ago_ms;
+        let t =
+            json!({"address": "t1", "argv": ["pi"], "state": "live", "status": {"state": state}, "status_ms": since});
+        items(&[t], false).remove(0)
+    };
+    for (state, color) in [("working", "33"), ("blocked", "31"), ("error", "31"), ("done", "32")] {
+        let item = row(state, 0);
+        let word = format!("\x1b[{color}m{state}\x1b[");
+        assert!(item.mark.starts_with(&format!("\x1b[{color}m\u{25cf}")), "{state}: {:?}", item.mark);
+        assert!(item.rest.contains(&word) && item.tail.starts_with(&word), "{state}: {:?}", item.rest);
+    }
+    let since = |secs: u64| row("blocked", secs * 1000 + 500).since;
+    assert_eq!([since(59), since(200), since(7200), since(3 * 86400)], ["", "3m", "2h", "3d"]);
+    assert_eq!(items(&[json!({"address": "t1", "state": "live"})], false)[0].since, "", "nothing reported");
+}
+
+#[test]
 fn a_stuck_row_says_why() {
     let note = |status: Value, records: Value| {
         let t = json!({"address": "t1", "argv": ["pi"], "state": "live", "status": status, "records": records});

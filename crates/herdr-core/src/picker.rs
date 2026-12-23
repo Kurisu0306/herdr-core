@@ -22,6 +22,8 @@ pub struct Item {
     /// at the right edge.
     pub short: String,
     pub tail: String,
+    /// How long the tail has been so, like "3m".
+    pub since: String,
     /// Why it stands there, like what a blocked agent asks: cut to what the
     /// row has left.
     pub note: String,
@@ -102,57 +104,107 @@ fn layout(items: &[Item], shown: &[usize], fold: Option<&HashSet<String>>) -> Ve
     out
 }
 
-/// One line per row, the heads padded so the rest lines up. Rows wider than
-/// `cols` switch to the short form, cut to fit with the tail kept.
-fn draw(items: &[Item], rows: &[(Row, String)], cols: usize) -> Vec<String> {
-    let head = |i: usize, prefix: &str| format!("{prefix}{}", items[i].head);
-    let width = rows
-        .iter()
-        .filter_map(|(row, prefix)| match row {
-            Row::Item(i) => Some(self::width(&head(*i, prefix))),
-            Row::More { .. } => None,
-        })
-        .max()
-        .unwrap_or(0);
-    let lines = |rest: &dyn Fn(&Item) -> String| -> Vec<String> {
-        rows.iter()
-            .map(|(row, prefix)| match row {
-                Row::Item(i) => {
-                    let head = head(*i, prefix);
-                    let pad = width - self::width(&head);
-                    format!("{} {head}{}  {}", items[*i].mark, " ".repeat(pad), rest(&items[*i])).trim_end().to_string()
-                }
-                Row::More { hidden, .. } => format!("  {prefix}\x1b[2m{hidden} more\x1b[22m"),
-            })
-            .collect()
+/// One line per row, the heads padded so the rest lines up, with what `query`
+/// found marked. If a row is wider than `cols`, all switch to the short form,
+/// cut to fit with the tail kept.
+fn draw(items: &[Item], rows: &[(Row, String)], query: &str, cols: usize) -> Vec<String> {
+    let item = |row: &Row| match row {
+        Row::Item(i) => Some(&items[*i]),
+        Row::More { .. } => None,
     };
-    let wide = lines(&|item| item.rest.clone());
-    if wide.iter().all(|line| self::width(line) <= cols) {
-        // A long note never costs the list its columns.
-        let noted = |((row, _), line): (&(Row, String), String)| match row {
-            Row::Item(i) if !items[*i].note.is_empty() => match cols.saturating_sub(self::width(&line) + 2) {
-                0 => line,
-                room => format!("{line}  {}", fit(&items[*i].note, room)),
-            },
-            _ => line,
+    let heads = rows.iter().filter_map(|(row, prefix)| Some(width(prefix) + width(&item(row)?.head)));
+    let head_width = heads.max().unwrap_or(0);
+    let since = |item: &Item| match item.since.as_str() {
+        "" => String::new(),
+        since => format!(" \x1b[2m{since}\x1b[22m"),
+    };
+    // The mark, the head and the gaps after them are on every row.
+    let room = cols.saturating_sub(head_width + 4);
+    let widths = rows.iter().filter_map(|(row, _)| item(row)).map(|i| width(&i.rest) + width(&since(i)));
+    let widest = widths.max().unwrap_or(0);
+    let line = |(row, prefix): &(Row, String)| {
+        let item = match row {
+            Row::Item(i) => &items[*i],
+            Row::More { hidden, .. } => return format!("  {prefix}\x1b[2m{hidden} more\x1b[22m"),
         };
-        return rows.iter().zip(wide).map(noted).collect();
-    }
-    lines(&|item| {
-        let tail = self::width(&item.tail);
-        let room = cols.saturating_sub(width + 4 + tail + 2 * usize::from(tail > 0));
-        let short = [item.short.as_str(), &item.note].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>();
-        let short = fit(&short.join(" \u{b7} "), room);
-        let gap = room.saturating_sub(self::width(&short));
-        let sep = if tail > 0 { "  " } else { "" };
-        format!("{short}{}{sep}{}", " ".repeat(gap), item.tail)
+        let (head, since) = (format!("{prefix}{}", item.head), since(item));
+        let found = matches(&item.search.join(" "), query);
+        let mark = |parts| if found { highlight(parts, query) } else { parts };
+        let pad = |cells: usize| " ".repeat(cells);
+        // A long note never costs the list its columns: it gets what is left.
+        let note = |sep: &str, room: usize| match room.saturating_sub(width(sep)) {
+            left if left > 0 && !item.note.is_empty() => format!("{sep}{}", fit(&item.note, left)),
+            _ => String::new(),
+        };
+        let gap = pad(head_width - width(&head));
+        let body = if widest <= room {
+            let note = note("  ", room - widest);
+            let gap2 = pad(if note.is_empty() { 0 } else { widest - width(&item.rest) - width(&since) });
+            let [head, rest, _] = mark([head, item.rest.clone(), String::new()]);
+            format!("{head}{gap}  {rest}{since}{gap2}{note}")
+        } else {
+            let room = room.saturating_sub(width(&item.tail) + width(&since) + 2);
+            let short = fit(&item.short, room);
+            let note = note(" \u{b7} ", room.saturating_sub(width(&short)));
+            let gap2 = pad(room.saturating_sub(width(&short) + width(&note)));
+            let [head, short, tail] = mark([head, short, item.tail.clone()]);
+            format!("{head}{gap}  {short}{note}{gap2}  {tail}{since}")
+        };
+        match found {
+            true => format!("{} {body}", item.mark).trim_end().to_string(),
+            // Only here because something under it was found.
+            false => format!("{} \x1b[2m{}\x1b[22m", item.mark, plain(&body).trim_end()),
+        }
+    };
+    rows.iter().map(line).collect()
+}
+
+/// The parts of a row with the letters `query` found marked: in one piece where
+/// it can be, best at the start of a word, else one by one like `matches`.
+fn highlight(parts: [String; 3], query: &str) -> [String; 3] {
+    let text: Vec<char> = plain(&parts.join(" ")).chars().collect();
+    let query: Vec<char> = query.chars().collect();
+    let same = |a: &char, b: &char| a.to_lowercase().eq(b.to_lowercase());
+    let whole = (0..text.len())
+        .filter(|&i| text[i..].len() >= query.len() && query.iter().zip(&text[i..]).all(|(q, c)| same(q, c)))
+        .min_by_key(|&i| i > 0 && text[i - 1] != ' ');
+    let mut from = 0;
+    let mut next = |q: &char| {
+        from += text[from..].iter().position(|c| same(q, c))? + 1;
+        Some(from - 1)
+    };
+    let hits: Vec<usize> = match whole {
+        Some(i) => (i..i + query.len()).collect(),
+        None => query.iter().map_while(&mut next).collect(),
+    };
+    let mut at = 0;
+    parts.map(|part| {
+        let (mut out, mut code, mut color) = (String::new(), String::new(), "\x1b[39m".to_string());
+        for (shown, c) in shown_chars(&part) {
+            if !shown {
+                code.push(c);
+                out.push(c);
+                if c == 'm' {
+                    let done = std::mem::take(&mut code);
+                    color = if done.starts_with("\x1b[3") { done } else { color };
+                }
+                continue;
+            }
+            match hits.contains(&at) && c != ' ' {
+                true => out.push_str(&format!("\x1b[4m\x1b[36m{c}\x1b[24m{color}")),
+                false => out.push(c),
+            }
+            at += 1;
+        }
+        at += 1; // the space between two parts
+        out
     })
 }
 
 /// Every item as a tree, nothing folded: the `hc ls` table.
 pub fn table(items: &[Item], cols: usize) -> Vec<String> {
     let all: Vec<usize> = (0..items.len()).collect();
-    draw(items, &layout(items, &all, None), cols)
+    draw(items, &layout(items, &all, None), "", cols)
 }
 
 /// Items matching `query`, plus the parents of each match.
@@ -218,20 +270,22 @@ pub fn width(label: &str) -> usize {
     ghostty_vt::width(&plain(label))
 }
 
-/// As much of the label as fits in `cells`, color codes kept.
+/// As much of the label as fits in `cells`, with all its color codes: a cut
+/// must not leak a color into what follows.
 fn clip(label: &str, cells: usize) -> String {
     if width(label) <= cells {
         return label.into();
     }
     let (mut out, mut text) = (String::new(), String::new());
+    let mut full = false;
     for (shown, c) in shown_chars(label) {
-        if shown {
+        if shown && !full {
             text.push(c);
-            if ghostty_vt::width(&text) > cells {
-                break;
-            }
+            full = ghostty_vt::width(&text) > cells;
         }
-        out.push(c);
+        if !shown || !full {
+            out.push(c);
+        }
     }
     out
 }
@@ -317,7 +371,8 @@ fn next_input(carry: &mut Vec<u8>) -> Option<Vec<u8>> {
 }
 
 /// The whole screen: title, prompt with the order and match count, a rule,
-/// the rows scrolled so `selected` shows, and key hints on the last line.
+/// the rows scrolled so `selected` shows, and key hints on the last line. How
+/// many rows are out of view stands on the lines around them.
 fn screen(
     (cols, rows): (u16, u16),
     title: &str,
@@ -338,29 +393,38 @@ fn screen(
     // Drawn in one go (2026), so a list that changes doesn't flicker.
     let mut s = format!("\x1b[?2026h\x1b[H\x1b[2J \x1b[1m{}\x1b[22m\r\n", clip(title, cols.saturating_sub(1)));
     s.push_str(&format!(" \x1b[36m\u{203a}\x1b[39m {query}\u{258f}{}\x1b[2m{tally}\x1b[22m\r\n", " ".repeat(gap)));
-    s.push_str(&format!("\x1b[2m{}\x1b[22m\r\n", "\u{2500}".repeat(cols)));
+    let below = lines.len().saturating_sub(top + rows.saturating_sub(4));
+    let more = |arrow: char, n: usize| if n == 0 { String::new() } else { format!(" {arrow} {n} more ") };
+    let above = more('\u{2191}', top);
+    let rule = "\u{2500}".repeat(cols.saturating_sub(width(&above) + 1));
+    s.push_str(&format!("\x1b[2m{rule}{above}\u{2500}\x1b[22m\r\n"));
     for (i, line) in lines.iter().enumerate().skip(top).take(rows.saturating_sub(4)) {
         let line = clip(line, cols.saturating_sub(2));
         if i == selected {
             let pad = cols.saturating_sub(width(&line) + 2);
-            // The bar is dark on every theme, so its text is light on every theme.
-            let bar =
-                format!("\x1b[36m\u{203a}\x1b[39m {line}{}", " ".repeat(pad)).replace("\x1b[39m", "\x1b[38;5;252m");
+            // The bar is dark on every theme, so its colors are light on every theme.
+            let colors = [("39", "252"), ("31", "210"), ("32", "114"), ("33", "221"), ("36", "117")];
+            let bar = format!("\x1b[36m\u{203a}\x1b[39m {line}{}", " ".repeat(pad));
+            let bar = colors.iter().fold(bar, |bar, (theme, fixed)| {
+                bar.replace(&format!("\x1b[{theme}m"), &format!("\x1b[38;5;{fixed}m"))
+            });
             s.push_str(&format!("\x1b[48;5;237;38;5;252m{bar}\x1b[0m\r\n"));
         } else {
             s.push_str(&format!("  {line}\r\n"));
         }
     }
+    let below = more('\u{2193}', below);
     // Only the hints that fit: a last line that wraps would scroll the title away.
     let mut hints = String::new();
     for hint in ["\u{2191}\u{2193} move", "enter choose", "esc quit", "tab sort"] {
         let next = if hints.is_empty() { format!(" {hint}") } else { format!("{hints}   {hint}") };
-        if width(&next) > cols {
+        if width(&next) + width(&below) > cols {
             break;
         }
         hints = next;
     }
-    s.push_str(&format!("\x1b[{rows};1H\x1b[2m{hints}\x1b[22m\x1b[?2026l"));
+    let gap = " ".repeat(cols.saturating_sub(width(&hints) + width(&below) + 1));
+    s.push_str(&format!("\x1b[{rows};1H\x1b[2m{hints}{gap}{below}\x1b[22m\x1b[?2026l"));
     s
 }
 
@@ -428,7 +492,7 @@ pub fn pick(title: &str, mut orders: Vec<Order>, mut news: impl FnMut() -> Optio
         let height = (size.1 as usize).saturating_sub(4).max(1);
         top = top.min(selected).max((selected + 1).saturating_sub(height));
         let cols = (size.0 as usize).saturating_sub(2);
-        let lines = draw(items, &rows, cols);
+        let lines = draw(items, &rows, &query, cols);
         let tally = format!("{name}  {}/{}", shown.len(), items.len());
         let now = screen(size, title, &query, &tally, &lines, selected, top);
         if now != drawn {
@@ -483,203 +547,4 @@ pub fn pick(title: &str, mut orders: Vec<Order>, mut news: impl FnMut() -> Optio
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn item(value: &str, rest: &str, parent: Option<&str>) -> Item {
-        Item {
-            value: value.into(),
-            mark: "o".into(),
-            head: value.into(),
-            rest: rest.into(),
-            parent: parent.map(Into::into),
-            search: vec![value.into(), rest.into()],
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn a_narrow_screen_shows_the_short_form_and_keeps_the_status() {
-        let mut it = item("t1", "a-long-name  pi  some-folder  done", None);
-        (it.short, it.tail) = ("herdr-core / review".into(), "done".into());
-        let rows = layout(std::slice::from_ref(&it), &[0], None);
-        assert_eq!(draw(std::slice::from_ref(&it), &rows, 80), ["o t1  a-long-name  pi  some-folder  done"]);
-        let narrow = draw(std::slice::from_ref(&it), &rows, 24).remove(0);
-        assert_eq!(width(&narrow), 24, "{narrow}");
-        assert!(
-            narrow.starts_with("o t1  herdr-core") && narrow.contains('\u{2026}') && narrow.ends_with("  done"),
-            "{narrow}"
-        );
-    }
-
-    #[test]
-    fn every_row_stays_on_its_own_line_whatever_the_width_and_script() {
-        let place = "\u{9879}\u{76ee}\u{6587}\u{6863}-\u{6d4b}\u{8bd5}\u{76ee}\u{5f55}";
-        let row = |value: &str, name: &str| Item {
-            short: format!("{name} \u{b7} {place}"),
-            tail: "\x1b[2mworking\x1b[22m".into(),
-            ..item(value, &format!("{name}  {place}  working"), None)
-        };
-        let items = [row("t1", "docs"), row("t2", "\u{8d6b}\u{5c14}\u{5fb7}")];
-        for (cols, query) in [(80, ""), (46, ""), (40, ""), (24, "a query longer than the screen is wide")] {
-            let lines = draw(&items, &layout(&items, &[0, 1], None), cols as usize - 2);
-            let mut t = ghostty_vt::Terminal::new(cols, 8, 0);
-            t.write(screen((cols, 8), "herdr-core", query, "recent  2/2", &lines, 0, 0).as_bytes());
-            let rows = t.screen_rows();
-            assert!(rows[0].starts_with(" herdr-core"), "{cols}: the title scrolled away\n{}", rows.join("\n"));
-            assert!(rows[1].contains('\u{258f}'), "{cols}: the cursor\n{}", rows.join("\n"));
-            for (at, value) in [(3, "t1"), (4, "t2")] {
-                assert!(rows[at].contains(value) && rows[at].contains("working"), "{cols}\n{}", rows.join("\n"));
-            }
-            assert!(rows[5].trim().is_empty() && rows[7].contains("move"), "{cols}\n{}", rows.join("\n"));
-        }
-    }
-
-    #[test]
-    fn the_selected_row_brings_its_own_text_color() {
-        // The terminal's own is dark on a light theme, and so is the bar.
-        let lines = ["\x1b[33mo\x1b[39m t1  docs".to_string()];
-        let s = screen((40, 8), "herdr-core", "", "recent  1/1", &lines, 0, 0);
-        let bar = &s[s.find("\x1b[48;5;237").expect("a selection bar")..];
-        let bar = &bar[..bar.find("\x1b[0m").unwrap()];
-        assert!(bar.starts_with("\x1b[48;5;237;38;5;252m") && !bar.contains("\x1b[39m"), "{bar:?}");
-        assert!(bar.contains("\x1b[33mo"), "the status dot keeps its color: {bar:?}");
-    }
-
-    #[test]
-    fn one_read_can_hold_many_keys() {
-        use Key::*;
-        assert_eq!(keys(b"be\t\r"), [Text('b'), Text('e'), Tab, Enter]);
-        assert_eq!(keys(b"\x1b[A\x1bOB\x1b"), [Up, Down, Cancel]);
-        assert_eq!(keys("\u{e9}\x7f\x1bx\x1b[1;5C".as_bytes()), [Text('\u{e9}'), Back, Other, Other]);
-    }
-
-    #[test]
-    fn children_sit_under_their_parent_with_guide_lines() {
-        let items = [
-            item("t1", "", None),
-            item("t2", "", None),
-            item("t4", "", Some("t1")),
-            item("t5", "", Some("t1")),
-            item("t6", "", Some("t4")),
-            item("t7", "", Some("t9")),
-        ];
-        let want = [
-            "o t1",
-            "o \u{251c}\u{2500} t4",
-            "o \u{2502}  \u{2514}\u{2500} t6",
-            "o \u{2514}\u{2500} t5",
-            "o t2",
-            "o t7",
-        ];
-        assert_eq!(table(&items, usize::MAX), want, "a child of a finished parent is a root");
-    }
-
-    #[test]
-    fn many_children_fold_until_opened() {
-        let mut items = vec![item("t1", "", None)];
-        items.extend((2..=6).map(|n| item(&format!("t{n}"), "", Some("t1"))));
-        items.push(item("t7", "", Some("t6")));
-        let all: Vec<usize> = (0..items.len()).collect();
-        let rows: Vec<Row> = layout(&items, &all, Some(&HashSet::new())).into_iter().map(|(r, _)| r).collect();
-        assert_eq!(rows, [Row::Item(0), Row::Item(1), Row::Item(2), Row::More { parent: 0, hidden: 4 }]);
-        assert_eq!(layout(&items, &all, Some(&HashSet::from(["t1".into()]))).len(), items.len());
-    }
-
-    #[test]
-    fn folding_never_hides_what_needs_you() {
-        let mut items = vec![item("t1", "", None)];
-        items.extend((2..=7).map(|n| item(&format!("t{n}"), "", Some("t1"))));
-        items.push(Item { needs_you: true, ..item("t8", "", Some("t6")) });
-        let all: Vec<usize> = (0..items.len()).collect();
-        let shown = draw(&items, &layout(&items, &all, Some(&HashSet::new())), 80);
-        let want = [
-            "o t1",
-            "o \u{251c}\u{2500} t2",
-            "o \u{251c}\u{2500} t3",
-            "o \u{251c}\u{2500} t6",
-            "o \u{2502}  \u{2514}\u{2500} t8",
-            "  \u{2514}\u{2500} \x1b[2m3 more\x1b[22m",
-        ];
-        assert_eq!(shown, want, "with the parent that leads to it");
-    }
-
-    #[test]
-    fn a_change_keeps_the_order_and_the_cursor_on_its_row() {
-        let kid = |value: &str, needs_you| Item { needs_you, ..item(value, "", Some("t1")) };
-        let before = [item("t1", "", None), kid("t2", false), kid("t3", false), kid("t4", true), kid("t5", false)];
-        // t4 no longer needs you, and new ones came: sorted first, they go last.
-        let mut now = [kid("t6", false), item("t7", "", None), kid("t4", false)].to_vec();
-        now.extend([kid("t2", false), kid("t3", false), item("t1", "", None), kid("t5", false)]);
-        settle(&mut now, &before);
-        let values: Vec<&str> = now.iter().map(|i| i.value.as_str()).collect();
-        assert_eq!(values, ["t1", "t2", "t3", "t4", "t5", "t6", "t7"]);
-
-        let mut open = HashSet::new();
-        let mut row = |value: &str, more| find(&now, "", &mut open, &(more, value.into()));
-        assert_eq!(row("t1", true), Some(3), "the fold is still there");
-        assert_eq!(row("t9", false), None, "gone");
-        assert_eq!(row("t4", false), Some(3), "its fold opens rather than swallow the cursor");
-        assert_eq!(row("t1", true), Some(0), "nothing folded any more: the parent");
-    }
-
-    #[test]
-    fn a_note_is_cut_to_what_its_row_has_left() {
-        let mut asks = item("t1", "boss  blocked", None);
-        (asks.short, asks.tail, asks.note) = ("boss".into(), "blocked".into(), "Apply 3 changes?".into());
-        let items = [asks, item("t2", "a-longer-name  working", None)];
-        let first = |cols| draw(&items, &layout(&items, &[0, 1], None), cols).remove(0);
-        assert_eq!(first(80), "o t1  boss  blocked  Apply 3 changes?");
-        assert_eq!(first(30), "o t1  boss  blocked  Apply 3\u{2026}", "the columns stay");
-        assert_eq!(first(27), "o t1  boss \u{b7} Appl\u{2026}  blocked", "a narrow screen has it too");
-    }
-
-    #[test]
-    fn colors_are_kept_but_never_matched_or_counted() {
-        let label = "t1 \x1b[33mworking\x1b[22;39m here";
-        assert_eq!(plain(label), "t1 working here");
-        assert!(!matches(label, "33m"));
-        assert_eq!(clip(label, 6), "t1 \x1b[33mwor");
-    }
-
-    #[test]
-    fn a_match_keeps_its_parents_on_screen() {
-        let items = [
-            item("t1", "boss", None),
-            item("t2", "web", None),
-            item("t4", "mid", Some("t1")),
-            item("t6", "tests", Some("t4")),
-        ];
-        assert_eq!(visible(&items, "tests"), [0, 2, 3]);
-        assert_eq!(visible(&items, ""), [0, 1, 2, 3]);
-    }
-
-    #[test]
-    fn a_search_lands_on_the_closest_match() {
-        let new = Item { search: vec!["new".into(), "a shell here".into()], fresh: true, ..item("", "", None) };
-        let items = [
-            new,
-            item("t1", "boss", None),
-            item("t2", "tests", Some("t1")),
-            item("t3", "docs working here", None),
-            item("t4", "web", None),
-        ];
-        let lands = |query: &str| {
-            let rows = layout(&items, &visible(&items, query), None);
-            let (Row::Item(i), _) = rows[best(&items, query)] else { panic!("not an item") };
-            items[i].value.as_str()
-        };
-        assert_eq!(lands("tests"), "t2", "not the parent shown above it");
-        assert_eq!(lands("we"), "t4", "a name's start beats scattered letters");
-        assert_eq!(lands("her"), "t3", "what runs beats a new shell");
-        assert_eq!((lands("new"), lands("")), ("", ""), "a new shell when asked for, or with no search");
-    }
-
-    #[test]
-    fn fuzzy_matching_is_an_ordered_subsequence() {
-        assert!(matches("t3  reviewer  live", "rvw"));
-        assert!(matches("t3  Reviewer", "REV"));
-        assert!(!matches("t3  reviewer", "rt"));
-        assert!(matches("anything", ""));
-    }
-}
+mod tests;

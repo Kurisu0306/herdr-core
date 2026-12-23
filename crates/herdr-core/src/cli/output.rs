@@ -2,25 +2,41 @@
 
 use super::*;
 
-/// The program's own status word, else live or how it ended, and its dot.
-pub(super) fn status(t: &Value) -> (String, &'static str) {
-    const HOLLOW: &str = "\x1b[2m\u{25cb}\x1b[22m";
+/// The program's own status word (else live or how it ended), its dot, and the
+/// color of both.
+pub(super) fn status(t: &Value) -> (String, char, &'static str) {
+    const DOT: char = '\u{25cf}';
+    const HOLLOW: char = '\u{25cb}';
     if t["state"] != "live" {
         let word = match (t["exit_code"].as_i64(), t["signal"].as_i64()) {
             (Some(code), _) => format!("exit {code}"),
             (_, Some(sig)) => format!("signal {sig}"),
             _ => "ended".into(),
         };
-        return (word, HOLLOW);
+        return (word, HOLLOW, "2");
     }
-    let Some(word) = crate::status::event_state(t) else { return ("running".into(), HOLLOW) };
-    let dot = match word {
-        "working" => "\x1b[33m\u{25cf}\x1b[39m",
-        "blocked" | "error" => "\x1b[31m\u{25cf}\x1b[39m",
-        "done" => "\x1b[32m\u{25cf}\x1b[39m",
-        _ => "\u{25cf}",
+    let Some(word) = crate::status::event_state(t) else { return ("running".into(), HOLLOW, "2") };
+    let color = match word {
+        "working" => "33",
+        "blocked" | "error" => "31",
+        "done" => "32",
+        _ => "39",
     };
-    (word.into(), dot)
+    (word.into(), DOT, color)
+}
+
+fn paint(color: &str, text: impl std::fmt::Display) -> String {
+    format!("\x1b[{color}m{text}\x1b[{}m", if color == "2" { "22" } else { "39" })
+}
+
+/// How long ago, in its largest unit.
+fn ago(ms: u64) -> String {
+    match ms / 1000 {
+        s @ 0..60 => format!("{s}s"),
+        s @ 60..3600 => format!("{}m", s / 60),
+        s @ 3600..86400 => format!("{}h", s / 3600),
+        s => format!("{}d", s / 86400),
+    }
 }
 
 /// Why it is stuck, as its program says: its message, else what it waits for.
@@ -119,17 +135,21 @@ pub(super) fn items(terminals: &[Value], header: bool) -> Vec<picker::Item> {
             let (on, off) = if dim[c] { ("\x1b[2m", "\x1b[22m") } else { ("", "") };
             rest.push_str(&format!("{on}{cell}{off}{pad}  "));
         }
-        rest + &format!("\x1b[2m{last}\x1b[22m")
+        rest + last
     };
     // Only built with a header: the widths fit the titles only then.
     let title = (header && !terminals.is_empty()).then(|| picker::Item {
         mark: " ".into(),
-        rest: line(&TITLES.map(String::from), [true; 4], "STATUS"),
-        tail: "\x1b[2mSTATUS\x1b[22m".into(),
+        rest: line(&TITLES.map(String::from), [true; 4], &paint("2", "STATUS")),
+        tail: paint("2", "STATUS"),
         ..Default::default()
     });
+    let now = crate::runtime::now_ms();
     let rows = terminals.iter().zip(cells).map(|(t, row)| {
-        let (word, dot) = status(t);
+        let (word, dot, color) = status(t);
+        // Under a minute it just happened: no seconds ticking all over the list.
+        let since = t["status_ms"].as_u64().filter(|_| t["state"] == "live" && dot == '\u{25cf}');
+        let since = since.map(|ms| now.saturating_sub(ms)).filter(|ms| *ms >= 60_000);
         let place = place(t).unwrap_or_else(|| format!("{} \u{b7} {}", row[1], row[3]));
         let short =
             [row[0].as_str(), &place].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" \u{b7} ");
@@ -137,11 +157,12 @@ pub(super) fn items(terminals: &[Value], header: bool) -> Vec<picker::Item> {
         let stuck = matches!(word.as_str(), "blocked" | "error");
         picker::Item {
             value: t["address"].as_str().unwrap_or_default().into(),
-            mark: dot.into(),
+            mark: paint(color, dot),
             head: address.into(),
-            rest: line(&row, [false, false, true, false], &word),
+            rest: line(&row, [false, false, true, false], &paint(color, &word)),
             short,
-            tail: format!("\x1b[2m{word}\x1b[22m"),
+            tail: paint(color, &word),
+            since: since.map(ago).unwrap_or_default(),
             parent: t["parent"].as_str().map(Into::into),
             note: why(t).filter(|_| stuck).unwrap_or_default().into(),
             needs_you: stuck,
@@ -242,14 +263,7 @@ pub(super) fn table(r: &Value) -> String {
 
 /// How a machine's line is: "connected", "unreachable since 14:02 (why)", ...
 pub(super) fn line_state(m: &Value) -> String {
-    let since = m["since_ms"].as_u64().map(|ms| {
-        let ago = crate::runtime::now_ms().saturating_sub(ms) / 1000;
-        match ago {
-            0..60 => format!(" for {ago}s"),
-            60..3600 => format!(" for {}m", ago / 60),
-            _ => format!(" for {}h", ago / 3600),
-        }
-    });
+    let since = m["since_ms"].as_u64().map(|ms| format!(" for {}", ago(crate::runtime::now_ms().saturating_sub(ms))));
     let why = m["why"].as_str().map(|w| format!(" ({w})")).unwrap_or_default();
     match m["state"].as_str() {
         Some("needs_login") => {
