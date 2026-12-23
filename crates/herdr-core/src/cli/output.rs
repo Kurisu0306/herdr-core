@@ -117,27 +117,27 @@ pub(super) fn items(terminals: &[Value], header: bool) -> Vec<picker::Item> {
     };
     // Only built with a header: the widths fit the titles only then.
     let title = (header && !terminals.is_empty()).then(|| picker::Item {
-        value: String::new(),
         mark: " ".into(),
-        head: String::new(),
         rest: line(&TITLES.map(String::from), [true; 4], "STATUS"),
-        short: String::new(),
         tail: "\x1b[2mSTATUS\x1b[22m".into(),
-        parent: None,
+        ..Default::default()
     });
     let rows = terminals.iter().zip(cells).map(|(t, row)| {
         let (word, dot) = status(t);
         let place = place(t).unwrap_or_else(|| format!("{} \u{b7} {}", row[1], row[3]));
         let short =
             [row[0].as_str(), &place].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" \u{b7} ");
+        let address = t["address"].as_str().unwrap_or("?");
         picker::Item {
             value: t["address"].as_str().unwrap_or_default().into(),
             mark: dot.into(),
-            head: t["address"].as_str().unwrap_or("?").into(),
+            head: address.into(),
             rest: line(&row, [false, false, true, false], &word),
             short,
             tail: format!("\x1b[2m{word}\x1b[22m"),
             parent: t["parent"].as_str().map(Into::into),
+            search: [address.into()].into_iter().chain(row).chain([word]).collect(),
+            fresh: false,
         }
     });
     title.into_iter().chain(rows).collect()

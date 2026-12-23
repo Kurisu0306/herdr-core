@@ -331,8 +331,9 @@ fn bare(paths: &Paths, json: bool) -> Result<Option<Out>, RpcError> {
         head: "new".into(),
         rest: "\x1b[2ma shell here\x1b[22m".into(),
         short: "a shell here".into(),
-        tail: String::new(),
-        parent: None,
+        search: vec!["new".into(), "a shell here".into()],
+        fresh: true,
+        ..Default::default()
     }];
     // A shell on each connected machine too (`+name`: no address starts with +),
     // but not on a temporary one: a sandbox is an agent's, not a place to go.
@@ -347,8 +348,9 @@ fn bare(paths: &Paths, json: bool) -> Result<Option<Out>, RpcError> {
         head: format!("new on {name}"),
         rest: "\x1b[2ma shell there, in its home\x1b[22m".into(),
         short: format!("a shell on {name}"),
-        tail: String::new(),
-        parent: None,
+        search: vec![format!("new on {name}"), "a shell there, in its home".into()],
+        fresh: true,
+        ..Default::default()
     }));
     let terminals = list["terminals"].as_array().map(Vec::as_slice).unwrap_or_default();
     let orders: Vec<_> = orders(terminals)

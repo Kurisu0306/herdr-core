@@ -794,6 +794,22 @@ fn hc_attach_reports_mode_2048_once_even_if_the_outer_terminal_replies() {
 }
 
 #[test]
+fn a_search_in_the_picker_chooses_the_match_not_its_parent_or_a_new_shell() {
+    let s = Session::new();
+    let boss = run(&s, &["--name", "boss", "sh", "-c", "echo i-am-boss; sleep 100"]);
+    run(&s, &["--name", "tests", "--parent", &boss, "sh", "-c", "echo i-am-tests; sleep 100"]);
+    run(&s, &["--name", "web", "sh", "-c", "echo i-am-web; sleep 100"]);
+    let bin = s.bin.display().to_string();
+    for (query, want) in [("tests\r", "i-am-tests"), ("we\r", "i-am-web")] {
+        let outer = run(&s, &["env", "SHELL=/bin/sh", &bin]);
+        let mut v = Viewer::attach(&s, &outer, 80, 24, json!({}));
+        v.shows("boss");
+        v.typed(query.as_bytes());
+        v.shows(want);
+    }
+}
+
+#[test]
 fn hc_attach_relays_both_ways_and_detaches_on_ctrl_backslash() {
     let s = Session::new();
     let inner = run(&s, &["sh", "-c", "echo inner-ready; while read l; do echo inner-got-$l; done"]);

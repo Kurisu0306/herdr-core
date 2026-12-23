@@ -10,7 +10,7 @@ use crate::attach::{RawMode, out, read_stdin, window_size};
 const FOLD: usize = 3;
 const FOLD_KEEP: usize = 2;
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Item {
     pub value: String,
     /// One column left of the tree guides, like a colored status dot.
@@ -25,6 +25,10 @@ pub struct Item {
     pub tail: String,
     /// The parent item's value: filtering keeps parents of a match on screen.
     pub parent: Option<String>,
+    /// What typing searches, the most telling first, like the address and name.
+    pub search: Vec<String>,
+    /// Starts something new: a search prefers what is already there.
+    pub fresh: bool,
 }
 
 #[derive(PartialEq, Debug)]
@@ -130,8 +134,7 @@ pub fn table(items: &[Item], cols: usize) -> Vec<String> {
 
 /// Items matching `query`, plus the parents of each match.
 fn visible(items: &[Item], query: &str) -> Vec<usize> {
-    let mut keep: Vec<bool> =
-        items.iter().map(|i| matches(&format!("{} {} {}", i.head, i.rest, i.short), query)).collect();
+    let mut keep: Vec<bool> = items.iter().map(|i| matches(&i.search.join(" "), query)).collect();
     for i in 0..items.len() {
         if !keep[i] {
             continue;
@@ -143,6 +146,33 @@ fn visible(items: &[Item], query: &str) -> Vec<usize> {
         }
     }
     (0..items.len()).filter(|&i| keep[i]).collect()
+}
+
+/// The row a search puts the cursor on, among the rows it shows: the best
+/// match, not a parent that is only there for its child. Typing no more than
+/// part of a word never chooses to start something new over what already runs.
+fn best(items: &[Item], query: &str) -> usize {
+    let query = query.to_lowercase();
+    if query.is_empty() {
+        return 0;
+    }
+    // A whole field, the start of a word, inside one, or letters here and there.
+    let rank = |item: &Item| {
+        let close = |field: &String| match format!(" {}", field.to_lowercase()) {
+            f if f[1..] == query => 0,
+            f if f.contains(&format!(" {query}")) => 1,
+            f if f.contains(&query) => 2,
+            _ => 3,
+        };
+        let (close, field) = item.search.iter().map(close).zip(0..).min()?;
+        matches(&item.search.join(" "), &query).then_some((item.fresh && close > 0, close, field))
+    };
+    let rows = layout(items, &visible(items, &query), None);
+    let ranked = rows.iter().zip(0..).filter_map(|((row, _), at)| match row {
+        Row::Item(i) => Some((rank(&items[*i])?, at)),
+        Row::More { .. } => None,
+    });
+    ranked.min().map_or(0, |(_, at)| at)
 }
 
 /// Labels may carry color codes (`ESC [ ... m`); this walks the visible text.
@@ -318,12 +348,18 @@ pub fn pick(title: &str, orders: &[(&str, Vec<Item>)]) -> Option<String> {
                 Key::Up => selected = selected.saturating_sub(1),
                 Key::Down => selected += 1,
                 Key::Back => {
-                    query.pop();
+                    if query.pop().is_some() {
+                        selected = best(&orders[sort].1, &query);
+                    }
                 }
-                Key::Text(c) => query.push(c),
+                Key::Text(c) => {
+                    query.push(c);
+                    selected = best(&orders[sort].1, &query);
+                }
                 // Folds are kept by row index, which another order moves.
                 Key::Tab => {
-                    (sort, selected) = ((sort + 1) % orders.len(), 0);
+                    sort = (sort + 1) % orders.len();
+                    selected = best(&orders[sort].1, &query);
                     open.clear();
                 }
                 Key::Other => {}
@@ -345,15 +381,14 @@ mod tests {
     use super::*;
 
     fn item(value: &str, rest: &str, parent: Option<&str>) -> Item {
-        let (short, tail) = (String::new(), String::new());
         Item {
             value: value.into(),
             mark: "o".into(),
             head: value.into(),
             rest: rest.into(),
-            short,
-            tail,
             parent: parent.map(Into::into),
+            search: vec![value.into(), rest.into()],
+            ..Default::default()
         }
     }
 
@@ -369,7 +404,6 @@ mod tests {
             narrow.starts_with("o t1  herdr-core") && narrow.contains('\u{2026}') && narrow.ends_with("  done"),
             "{narrow}"
         );
-        assert!(visible(std::slice::from_ref(&it), "review") == [0], "the short form is searched too");
     }
 
     #[test]
@@ -430,6 +464,27 @@ mod tests {
         ];
         assert_eq!(visible(&items, "tests"), [0, 2, 3]);
         assert_eq!(visible(&items, ""), [0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn a_search_lands_on_the_closest_match() {
+        let new = Item { search: vec!["new".into(), "a shell here".into()], fresh: true, ..item("", "", None) };
+        let items = [
+            new,
+            item("t1", "boss", None),
+            item("t2", "tests", Some("t1")),
+            item("t3", "docs working here", None),
+            item("t4", "web", None),
+        ];
+        let lands = |query: &str| {
+            let rows = layout(&items, &visible(&items, query), None);
+            let (Row::Item(i), _) = rows[best(&items, query)] else { panic!("not an item") };
+            items[i].value.as_str()
+        };
+        assert_eq!(lands("tests"), "t2", "not the parent shown above it");
+        assert_eq!(lands("we"), "t4", "a name's start beats scattered letters");
+        assert_eq!(lands("her"), "t3", "what runs beats a new shell");
+        assert_eq!((lands("new"), lands("")), ("", ""), "a new shell when asked for, or with no search");
     }
 
     #[test]

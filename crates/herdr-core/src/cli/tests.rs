@@ -113,6 +113,7 @@ fn rows_say_where_a_terminal_lives_else_its_folder_and_no_other_labels() {
         let mut t = serde_json::json!({"address": "t1", "argv": ["pi"], "cwd": "/a/bliss", "state": "live"});
         t.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
         let item = items(&[t], false).remove(0);
+        assert!(item.search.contains(&"pi".into()) && item.search.iter().any(|f| item.short.ends_with(f.as_str())));
         (picker::plain(&item.rest), item.short)
     };
     let labels = serde_json::json!({"where": "herdr-core / review", "herdr.tab": "tab3", "ws": "x9"});
