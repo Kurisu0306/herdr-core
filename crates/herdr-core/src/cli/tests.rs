@@ -130,6 +130,20 @@ fn rows_say_where_a_terminal_lives_else_its_folder_and_no_other_labels() {
 }
 
 #[test]
+fn a_stuck_row_says_why() {
+    let note = |status: Value, records: Value| {
+        let t = json!({"address": "t1", "argv": ["pi"], "state": "live", "status": status, "records": records});
+        items(&[t], false).remove(0).note
+    };
+    let asks = json!({"state": "blocked", "kind": "permission", "msg": "Apply?"});
+    assert_eq!(note(asks.clone(), json!({})), "Apply?");
+    assert_eq!(note(json!({"state": "blocked", "kind": "question"}), json!({})), "question");
+    assert_eq!(note(json!({"state": "error", "msg": "boom"}), json!({})), "boom");
+    assert_eq!(note(Value::Null, json!({"startup": asks})), "Apply?", "a dialog before the main report");
+    assert_eq!(note(json!({"state": "working", "msg": "tests"}), json!({})), "", "only what needs you");
+}
+
+#[test]
 fn human_folders_follow_the_foreground_but_json_keeps_the_launch_folder() {
     for foreground in [json!({"cwd": "/current/work"}), json!({"cwd": null}), Value::Null] {
         let t = json!({"address": "t1", "argv": ["bash"], "cwd": "/launch/start", "foreground": foreground});

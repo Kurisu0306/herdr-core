@@ -22,6 +22,9 @@ pub struct Item {
     /// at the right edge.
     pub short: String,
     pub tail: String,
+    /// Why it stands there, like what a blocked agent asks: cut to what the
+    /// row has left.
+    pub note: String,
     /// The parent item's value: filtering keeps parents of a match on screen.
     pub parent: Option<String>,
     /// What typing searches, the most telling first, like the address and name.
@@ -122,15 +125,21 @@ fn draw(items: &[Item], rows: &[(Row, String)], cols: usize) -> Vec<String> {
     };
     let wide = lines(&|item| item.rest.clone());
     if wide.iter().all(|line| self::width(line) <= cols) {
-        return wide;
+        // A long note never costs the list its columns.
+        let noted = |((row, _), line): (&(Row, String), String)| match row {
+            Row::Item(i) if !items[*i].note.is_empty() => match cols.saturating_sub(self::width(&line) + 2) {
+                0 => line,
+                room => format!("{line}  {}", fit(&items[*i].note, room)),
+            },
+            _ => line,
+        };
+        return rows.iter().zip(wide).map(noted).collect();
     }
     lines(&|item| {
         let tail = self::width(&item.tail);
         let room = cols.saturating_sub(width + 4 + tail + 2 * usize::from(tail > 0));
-        let short = match self::width(&item.short) {
-            n if n <= room => item.short.clone(),
-            _ => clip(&item.short, room.saturating_sub(1)).trim_end().to_string() + "\u{2026}",
-        };
+        let short = [item.short.as_str(), &item.note].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>();
+        let short = fit(&short.join(" \u{b7} "), room);
         let gap = room.saturating_sub(self::width(&short));
         let sep = if tail > 0 { "  " } else { "" };
         format!("{short}{}{sep}{}", " ".repeat(gap), item.tail)
@@ -222,6 +231,14 @@ fn clip(label: &str, cells: usize) -> String {
         out.push(c);
     }
     out
+}
+
+/// The label, cut with an ellipsis if it doesn't fit in `cells`.
+fn fit(label: &str, cells: usize) -> String {
+    if width(label) <= cells {
+        return label.into();
+    }
+    clip(label, cells.saturating_sub(1)).trim_end().to_string() + "\u{2026}"
 }
 
 /// Every character of `query` appears in `text`, in order.
@@ -537,6 +554,17 @@ mod tests {
             "  \u{2514}\u{2500} \x1b[2m3 more\x1b[22m",
         ];
         assert_eq!(shown, want, "with the parent that leads to it");
+    }
+
+    #[test]
+    fn a_note_is_cut_to_what_its_row_has_left() {
+        let mut asks = item("t1", "boss  blocked", None);
+        (asks.short, asks.tail, asks.note) = ("boss".into(), "blocked".into(), "Apply 3 changes?".into());
+        let items = [asks, item("t2", "a-longer-name  working", None)];
+        let first = |cols| draw(&items, &layout(&items, &[0, 1], None), cols).remove(0);
+        assert_eq!(first(80), "o t1  boss  blocked  Apply 3 changes?");
+        assert_eq!(first(30), "o t1  boss  blocked  Apply 3\u{2026}", "the columns stay");
+        assert_eq!(first(27), "o t1  boss \u{b7} Appl\u{2026}  blocked", "a narrow screen has it too");
     }
 
     #[test]

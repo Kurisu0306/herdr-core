@@ -23,6 +23,12 @@ pub(super) fn status(t: &Value) -> (String, &'static str) {
     (word.into(), dot)
 }
 
+/// Why it is stuck, as its program says: its message, else what it waits for.
+fn why(t: &Value) -> Option<&str> {
+    let active = crate::status::event_active(t)?;
+    active["msg"].as_str().or(active["kind"].as_str())
+}
+
 /// Who runs in a terminal: the app it reports, else its program's name.
 pub(super) fn agent(t: &Value) -> String {
     let program = t["argv"][0].as_str().unwrap_or_default();
@@ -128,6 +134,7 @@ pub(super) fn items(terminals: &[Value], header: bool) -> Vec<picker::Item> {
         let short =
             [row[0].as_str(), &place].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" \u{b7} ");
         let address = t["address"].as_str().unwrap_or("?");
+        let stuck = matches!(word.as_str(), "blocked" | "error");
         picker::Item {
             value: t["address"].as_str().unwrap_or_default().into(),
             mark: dot.into(),
@@ -136,7 +143,8 @@ pub(super) fn items(terminals: &[Value], header: bool) -> Vec<picker::Item> {
             short,
             tail: format!("\x1b[2m{word}\x1b[22m"),
             parent: t["parent"].as_str().map(Into::into),
-            needs_you: matches!(word.as_str(), "blocked" | "error"),
+            note: why(t).filter(|_| stuck).unwrap_or_default().into(),
+            needs_you: stuck,
             search: [address.into()].into_iter().chain(row).chain([word]).collect(),
             fresh: false,
         }
