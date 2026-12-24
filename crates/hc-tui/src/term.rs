@@ -145,7 +145,7 @@ fn host_erase_byte() -> Option<u8> {
 /// mode 2 (`>4;2m`), WezTerm/Alacritty take mode 1, anything else gets
 /// no modifyOtherKeys — it would double-encode keys kitty already
 /// reports.
-fn host_modify_other_keys_mode() -> Option<&'static str> {
+pub(crate) fn host_modify_other_keys_mode() -> Option<&'static str> {
     if std::env::var_os("TMUX").is_some() {
         return Some("\x1b[>4;2m");
     }
@@ -160,8 +160,19 @@ fn host_modify_other_keys_mode() -> Option<&'static str> {
     None
 }
 
+/// How long restore waits for queued client output before giving up on
+/// the host terminal.
+const RESTORE_OUTPUT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
 impl Drop for TermGuard {
     fn drop(&mut self) {
+        // Queued output goes first so the restore sequences land after
+        // the last frame. A host that is not reading would block every
+        // write below: leave raw mode and skip them instead of hanging.
+        if !crate::host_out::finish(RESTORE_OUTPUT_TIMEOUT) {
+            let _ = disable_raw_mode();
+            return;
+        }
         // Restore the outer cursor first: visibility and the user's
         // own shape, whatever the inner program asked for.
         let _ = execute!(self.out, Show, SetCursorStyle::DefaultUserShape);

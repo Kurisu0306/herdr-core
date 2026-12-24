@@ -14,6 +14,18 @@ impl App {
         if !self.sched.due_now(now) {
             return Ok(());
         }
+        // The host terminal still owes earlier output (it stopped reading
+        // its pty): composing another frame would only queue stale cells.
+        // Keep handling input and draw the latest state once it drains.
+        if crate::host_out::defer_until_drained() {
+            self.sched.park();
+            return Ok(());
+        }
+        // A queued write was lost: the host no longer matches the last
+        // frame, so the next one repaints from scratch.
+        if crate::host_out::take_write_failed() {
+            term.clear()?;
+        }
         // One shared geometry: the attach allocation IS the paintable
         // inner rect — no clipped last column, row or cursor.
         let size = term.size()?;
@@ -193,10 +205,13 @@ impl App {
         let mut replies_open = true;
         let mut seen_open = true;
         let mut waiting_open = true;
+        let mut git_open = true;
         let mut pane_open = true;
         let mut image_read_done_open = true;
         let mut update_open = true;
         let mut need_pane_sync = true;
+        // Set by an input turn, cleared by a pane turn: see `yield_input`.
+        let mut pane_owed = false;
         while !self.quitting {
             let wake = self.wake_deadline();
             self.probe
@@ -215,9 +230,17 @@ impl App {
             // themselves (seen-ack, published projection, notices).
             let mut dirty = false;
             let mut kind = WakeKind::None;
+            // Input outranks every other arm, but after an input turn it
+            // yields once to queued attach reports. Under a key flood (a
+            // paste the host sent unbracketed, one key per char) `biased`
+            // would otherwise never poll `pane_rx`: the writer parks on
+            // its progress report, stops draining, and pending input
+            // overflows its bound after a few hundred keys. The input
+            // turn's own `yield_now` below is the other half.
+            let yield_input = pane_owed && pane_open && !self.pane_rx.is_empty();
             tokio::select! {
                 biased;
-                ev = events.recv() => match ev {
+                ev = events.recv(), if !yield_input => match ev {
                     Some(ev) => {
                         self.on_input(ev, self.area.0);
                         dirty = true;
@@ -280,9 +303,19 @@ impl App {
                     }
                     None => waiting_open = false,
                 },
+                outcome = self.git.rx.recv(), if git_open => match outcome {
+                    Some(first) => {
+                        self.on_git_result(first);
+                        while let Ok(outcome) = self.git.rx.try_recv() {
+                            self.on_git_result(outcome);
+                        }
+                        kind = WakeKind::Waiting;
+                    }
+                    None => git_open = false,
+                },
                 ev = self.pane_rx.recv(), if pane_open => match ev {
                     Some(first) => {
-                        dirty |= self.drain_pane_events(first, wake, events, &mut pane_open);
+                        dirty |= self.drain_pane_events(first, wake, events, !yield_input, &mut pane_open);
                         kind = WakeKind::Pane;
                     }
                     None => pane_open = false,
@@ -298,6 +331,10 @@ impl App {
                     }
                     None => image_read_done_open = false,
                 },
+                _ = crate::host_out::drained() => {
+                    dirty = self.sched.unpark(Instant::now());
+                    kind = WakeKind::Deadline;
+                },
                 _ = async {
                     match wake {
                         Some(deadline) => tokio::time::sleep_until(deadline.into()).await,
@@ -312,6 +349,20 @@ impl App {
                 }
             }
             self.probe.wake_kinds[kind as usize].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            match kind {
+                WakeKind::Input => {
+                    pane_owed = true;
+                    // The runtime is single-threaded and a queued event
+                    // keeps this loop from ever parking: only this lets
+                    // the writer and the wire's pump run before the
+                    // next key piles up behind them.
+                    if self.pane.writer_full() {
+                        tokio::task::yield_now().await;
+                    }
+                }
+                WakeKind::Pane => pane_owed = false,
+                _ => {}
+            }
             // A liveness-only wake maintains nothing; a deadline that
             // already passed is taken by the next select's arm.
             if matches!(kind, WakeKind::None) {

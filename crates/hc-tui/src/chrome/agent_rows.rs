@@ -473,5 +473,6 @@ fn sidebar_status_text(status: AgentStatus) -> &'static str {
         AgentStatus::Working => "working",
         AgentStatus::Waiting => "waiting",
         AgentStatus::Idle | AgentStatus::Unknown => "idle",
+        AgentStatus::Hibernated => "hibernated",
     }
 }
